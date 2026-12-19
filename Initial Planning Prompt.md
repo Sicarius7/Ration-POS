@@ -37,7 +37,7 @@ This project will be hosted locally on the customers PC and will work without th
 
 - Customer Management
     - Accepting customer phone number and name
-    - linking all their orders.
+    - linking all their orders.c
     - viewing customers past orders etc.
 
 - POC

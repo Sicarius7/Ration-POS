@@ -1,45 +1,40 @@
-from pathlib import Path
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from sqlalchemy.exc import IntegrityError
 
-from fastapi import FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse
-from fastapi.staticfiles import StaticFiles
+from app.api import attachments, items, masters, payables, purchasing
+from app.core.config import settings
+from app.services.common import DomainError
 
-from app.api.routes import router
-
-app = FastAPI(title="Ration Store POS", version="0.1.0")
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
-    allow_methods=["*"],
-    allow_headers=["*"],
+app = FastAPI(
+    title="Multi-shop Inventory and Accounts Payable API",
+    version="1.0.0",
+    description="Shop-scoped purchasing, inventory receiving, vendor bills, payments, and credits.",
 )
-app.include_router(router)
 
-FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+for router in (
+    masters.router,
+    items.router,
+    purchasing.router,
+    payables.router,
+    attachments.router,
+):
+    app.include_router(router, prefix=settings.api_prefix)
 
 
-@app.get("/", include_in_schema=False)
-def home():
-    index = FRONTEND_DIST / "index.html"
-    if index.is_file():
-        return FileResponse(index)
-    return HTMLResponse(
-        "<h1>Ration Store POS API is running</h1>"
-        '<p>Start the frontend with <code>npm run dev</code> in the frontend folder.</p>'
-        '<p><a href="/docs">Open API documentation</a></p>'
+@app.exception_handler(DomainError)
+async def domain_error_handler(_request: Request, error: DomainError) -> JSONResponse:
+    return JSONResponse(status_code=error.status_code, content={"detail": str(error)})
+
+
+@app.exception_handler(IntegrityError)
+async def integrity_error_handler(_request: Request, _error: IntegrityError) -> JSONResponse:
+    return JSONResponse(
+        status_code=409,
+        content={"detail": "The operation conflicts with an existing or referenced record"},
     )
 
 
-if (FRONTEND_DIST / "assets").is_dir():
-    app.mount("/assets", StaticFiles(directory=FRONTEND_DIST / "assets"), name="assets")
-
-
-@app.get("/{full_path:path}", include_in_schema=False)
-def frontend_route(full_path: str):
-    if full_path.startswith("api/") or full_path.startswith("assets/"):
-        raise HTTPException(status_code=404, detail="Not found")
-    index = FRONTEND_DIST / "index.html"
-    if index.is_file():
-        return FileResponse(index)
-    raise HTTPException(status_code=404, detail="Frontend build not found")
+@app.get("/health")
+def health() -> dict[str, str]:
+    return {"status": "ok"}

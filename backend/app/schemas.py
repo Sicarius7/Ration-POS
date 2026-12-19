@@ -1,265 +1,311 @@
-from datetime import date, datetime
+from __future__ import annotations
+
+from datetime import date
 from decimal import Decimal
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from typing import Any
 
-from app.models import InvoiceStatus, PaymentMethod
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from app.models import (
+    AccountType,
+    AddressOwner,
+    DiscountScope,
+    ItemType,
+    PaymentTerms,
+    TaxLevel,
+    TaxType,
+)
+
+PositiveQuantity = Field(gt=0, max_digits=18, decimal_places=4)
+NonNegativeMoney = Field(ge=0, max_digits=18, decimal_places=2)
+Percent = Field(ge=0, le=100, max_digits=7, decimal_places=4)
+Rate = Field(ge=0, max_digits=18, decimal_places=4)
 
 
-class SupplierCreate(BaseModel):
+class APIModel(BaseModel):
+    model_config = ConfigDict(from_attributes=True, extra="forbid")
+
+
+class ShopCreate(APIModel):
+    shop_name: str = Field(min_length=1, max_length=160)
+    legal_name: str | None = Field(default=None, max_length=200)
+    tax_registration_id: str | None = Field(default=None, max_length=30)
+    contact_email: str | None = Field(default=None, max_length=254)
+    contact_phone: str | None = Field(default=None, max_length=32)
+    default_currency: str = Field(default="INR", min_length=3, max_length=3)
+
+
+class ShopUpdate(APIModel):
+    shop_name: str | None = Field(default=None, min_length=1, max_length=160)
+    legal_name: str | None = Field(default=None, max_length=200)
+    tax_registration_id: str | None = Field(default=None, max_length=30)
+    contact_email: str | None = Field(default=None, max_length=254)
+    contact_phone: str | None = Field(default=None, max_length=32)
+    default_currency: str | None = Field(default=None, min_length=3, max_length=3)
+    default_address_id: int | None = None
+
+
+class AddressInput(APIModel):
+    label: str = Field(min_length=1, max_length=100)
+    owner_type: AddressOwner
+    owner_id: int
+    line1: str = Field(min_length=1, max_length=200)
+    line2: str | None = Field(default=None, max_length=200)
+    city: str = Field(min_length=1, max_length=100)
+    state: str = Field(min_length=1, max_length=100)
+    postal_code: str = Field(min_length=1, max_length=20)
+    country: str = Field(default="IN", min_length=2, max_length=2)
+    is_default: bool = False
+
+
+class AccountInput(APIModel):
+    code: str = Field(min_length=1, max_length=32)
+    name: str = Field(min_length=1, max_length=120)
+    account_type: AccountType
+    description: str | None = None
+
+
+class VendorInput(APIModel):
     name: str = Field(min_length=1, max_length=160)
-    phone: str | None = Field(default=None, max_length=20)
-
-    @field_validator("name")
-    @classmethod
-    def trim_name(cls, value: str) -> str:
-        value = value.strip()
-        if not value:
-            raise ValueError("Supplier name cannot be blank")
-        return value
-
-    @field_validator("phone")
-    @classmethod
-    def normalize_phone(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        return value.strip() or None
+    tax_registration_id: str | None = Field(default=None, max_length=30)
+    email: str | None = Field(default=None, max_length=254)
+    phone: str | None = Field(default=None, max_length=32)
+    payment_terms: PaymentTerms = PaymentTerms.DUE_ON_RECEIPT
+    notes: str | None = None
 
 
-class SupplierRead(SupplierCreate):
-    id: int
-    model_config = ConfigDict(from_attributes=True)
-
-
-class CustomerCreate(BaseModel):
+class NameInput(APIModel):
     name: str = Field(min_length=1, max_length=160)
-    phone: str | None = Field(default=None, max_length=20)
-
-    @field_validator("name")
-    @classmethod
-    def trim_name(cls, value: str) -> str:
-        value = value.strip()
-        if not value:
-            raise ValueError("Customer name cannot be blank")
-        return value
-
-    @field_validator("phone")
-    @classmethod
-    def normalize_phone(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        return value.strip() or None
 
 
-class CustomerRead(CustomerCreate):
-    id: int
-    model_config = ConfigDict(from_attributes=True)
+class UnitInput(APIModel):
+    name: str = Field(min_length=1, max_length=80)
+    abbreviation: str = Field(min_length=1, max_length=16)
 
 
-class ProductCreate(BaseModel):
+class TaxCodeInput(APIModel):
+    code: str = Field(min_length=1, max_length=32)
+    name: str = Field(min_length=1, max_length=120)
+    tax_type: TaxType
+    rate_percent: Decimal = Percent
+    account_id: int | None = None
+    is_active: bool = True
+
+
+class InlineBrand(APIModel):
+    name: str = Field(min_length=1, max_length=120)
+
+
+class InlineManufacturer(APIModel):
+    name: str = Field(min_length=1, max_length=160)
+
+
+class InlineUnit(APIModel):
+    name: str = Field(min_length=1, max_length=80)
+    abbreviation: str = Field(min_length=1, max_length=16)
+
+
+class ItemInput(APIModel):
     name: str = Field(min_length=1, max_length=200)
-    barcode: str | None = Field(default=None, max_length=80)
-    base_unit: str = Field(default="piece", min_length=1, max_length=30)
-    base_selling_price: Decimal = Field(default=Decimal("0"), ge=0)
-    units: list["ProductUnitCreate"] = Field(default_factory=list, max_length=20)
-    is_loose_item: bool = False
-    is_perishable: bool = False
-    needs_review: bool = False
-    gst_percent: Decimal = Field(default=Decimal("0"), ge=0, le=100)
-    low_stock_threshold: Decimal = Field(default=Decimal("0"), ge=0)
-
-    @field_validator("name")
-    @classmethod
-    def trim_name(cls, value: str) -> str:
-        value = value.strip()
-        if not value:
-            raise ValueError("Product name cannot be blank")
-        return value
-
-    @field_validator("barcode")
-    @classmethod
-    def normalize_barcode(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        return value.strip() or None
-
-    @field_validator("base_unit")
-    @classmethod
-    def normalize_base_unit(cls, value: str) -> str:
-        value = value.strip().lower()
-        if not value:
-            raise ValueError("Base unit cannot be blank")
-        return value
+    category_id: int | None = None
+    brand_id: int | None = None
+    brand_new: InlineBrand | None = None
+    manufacturer_id: int | None = None
+    manufacturer_new: InlineManufacturer | None = None
+    length_cm: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=3)
+    width_cm: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=3)
+    height_cm: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=3)
+    weight_kg: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=4)
+    item_type: ItemType = ItemType.SINGLE_ITEM
+    unit_id: int | None = None
+    unit_new: InlineUnit | None = None
+    sku: str | None = Field(default=None, max_length=80)
+    identifiers: list[str] = Field(default_factory=list, max_length=100)
+    description: str | None = None
+    sales_info_enabled: bool = False
+    selling_price: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=2)
+    sales_account_id: int | None = None
+    sales_description: str | None = None
+    purchase_info_enabled: bool = False
+    cost_price: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=2)
+    purchase_account_id: int | None = None
+    purchase_description: str | None = None
+    preferred_vendor_id: int | None = None
+    is_returnable: bool = True
 
     @model_validator(mode="after")
-    def validate_units(self):
-        names = [unit.name for unit in self.units]
-        if self.base_unit in names:
-            raise ValueError("Additional sale units cannot duplicate the base unit")
-        if len(names) != len(set(names)):
-            raise ValueError("Sale unit names must be unique")
+    def validate_item(self) -> ItemInput:
+        if (self.unit_id is None) == (self.unit_new is None):
+            raise ValueError("Provide exactly one of unit_id or unit_new")
+        if self.brand_id is not None and self.brand_new is not None:
+            raise ValueError("Provide either brand_id or brand_new, not both")
+        if self.manufacturer_id is not None and self.manufacturer_new is not None:
+            raise ValueError("Provide either manufacturer_id or manufacturer_new, not both")
+        if self.sales_info_enabled and (
+            self.selling_price is None or self.sales_account_id is None
+        ):
+            raise ValueError("Enabled sales information requires selling_price and sales_account_id")
+        if self.purchase_info_enabled and (
+            self.cost_price is None or self.purchase_account_id is None
+        ):
+            raise ValueError("Enabled purchase information requires cost_price and purchase_account_id")
         return self
 
 
-class ProductUnitCreate(BaseModel):
-    name: str = Field(min_length=1, max_length=30)
-    conversion_factor_to_base: Decimal = Field(gt=0, max_digits=12, decimal_places=6)
-    selling_price: Decimal = Field(ge=0, max_digits=12, decimal_places=2)
-
-    @field_validator("name")
-    @classmethod
-    def normalize_name(cls, value: str) -> str:
-        value = value.strip().lower()
-        if not value:
-            raise ValueError("Unit name cannot be blank")
-        return value
+class PurchaseOrderLineInput(APIModel):
+    item_id: int
+    account_id: int
+    quantity: Decimal = PositiveQuantity
+    rate: Decimal = Rate
+    discount_percent: Decimal = Field(default=Decimal(0), ge=0, le=100, max_digits=7, decimal_places=4)
+    tax_code_id: int | None = None
+    tds_tax_id: int | None = None
 
 
-class ProductUnitRead(BaseModel):
-    id: int
-    name: str
-    conversion_factor_to_base: Decimal
-    selling_price: Decimal
-    default_discount_percent: Decimal
-    is_base: bool
+class PurchaseOrderInput(APIModel):
+    vendor_id: int
+    delivery_address_id: int
+    reference_number: str | None = Field(default=None, max_length=100)
+    order_date: date
+    delivery_date: date | None = None
+    payment_terms: PaymentTerms = PaymentTerms.DUE_ON_RECEIPT
+    shipment_preference_id: int | None = None
+    shipment_preference_new: NameInput | None = None
+    tax_level: TaxLevel
+    transaction_tax_id: int | None = None
+    discount_scope: DiscountScope = DiscountScope.NONE
+    order_discount: Decimal = Field(default=Decimal("0.00"), ge=0, max_digits=18, decimal_places=2)
+    adjustment: Decimal = Field(default=Decimal("0.00"), max_digits=18, decimal_places=2)
+    tcs_tax_id: int | None = None
+    notes: str | None = None
+    terms_and_conditions: str | None = None
+    pdf_template_id: str | None = Field(default=None, max_length=100)
+    custom_fields: dict[str, Any] = Field(default_factory=dict)
+    lines: list[PurchaseOrderLineInput] = Field(min_length=1)
+    client_total: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=2)
 
-    model_config = ConfigDict(from_attributes=True)
-
-
-class ProductUpdate(BaseModel):
-    name: str | None = Field(default=None, min_length=1, max_length=200)
-    barcode: str | None = Field(default=None, max_length=80)
-    is_loose_item: bool | None = None
-    is_perishable: bool | None = None
-    needs_review: bool | None = None
-    gst_percent: Decimal | None = Field(default=None, ge=0, le=100)
-    low_stock_threshold: Decimal | None = Field(default=None, ge=0)
-
-    @field_validator("name")
-    @classmethod
-    def trim_name(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        value = value.strip()
-        if not value:
-            raise ValueError("Product name cannot be blank")
-        return value
-
-    @field_validator("barcode")
-    @classmethod
-    def normalize_barcode(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        return value.strip() or None
+    @model_validator(mode="after")
+    def validate_po(self) -> PurchaseOrderInput:
+        if self.delivery_date is not None and self.delivery_date < self.order_date:
+            raise ValueError("delivery_date must not precede order_date")
+        if self.shipment_preference_id is not None and self.shipment_preference_new is not None:
+            raise ValueError("Provide either shipment_preference_id or shipment_preference_new")
+        if self.discount_scope != DiscountScope.ITEM and any(
+            line.discount_percent != 0 for line in self.lines
+        ):
+            raise ValueError("Line discounts are allowed only for ITEM discount scope")
+        return self
 
 
-class ProductRead(BaseModel):
-    id: int
-    name: str
-    barcode: str | None
-    unit_type: str
-    units: list[ProductUnitRead]
-    is_loose_item: bool
-    is_perishable: bool
-    needs_review: bool
-    is_active: bool
-    gst_percent: Decimal
-    low_stock_threshold: Decimal
-    quantity_available: Decimal
-    model_config = ConfigDict(from_attributes=True)
+class BulkPurchaseOrderItemsInput(APIModel):
+    lines: list[PurchaseOrderLineInput] = Field(min_length=1)
+    client_total: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=2)
 
 
-class StockBatchCreate(BaseModel):
-    supplier_id: int | None = None
-    batch_number: str | None = Field(default=None, max_length=80)
-    expiry_date: date | None = None
-    purchase_price: Decimal = Field(default=Decimal("0"), ge=0)
-    mrp: Decimal = Field(gt=0)
-    per_unit_discount_percent: Decimal = Field(default=Decimal("0"), ge=0, le=100)
-    quantity: Decimal = Field(gt=0)
+class PurchaseReceiveLineInput(APIModel):
+    purchase_order_item_id: int
+    quantity_to_receive: Decimal = Field(ge=0, max_digits=18, decimal_places=4)
 
 
-class StockAdjustment(BaseModel):
-    batch_id: int
-    quantity_delta: Decimal
-    reason: str = Field(min_length=1, max_length=200)
-
-    @field_validator("quantity_delta")
-    @classmethod
-    def reject_zero_adjustment(cls, value: Decimal) -> Decimal:
-        if value == 0:
-            raise ValueError("Quantity adjustment cannot be zero")
-        return value
+class PurchaseReceiveInput(APIModel):
+    purchase_order_id: int
+    received_date: date
+    tracking_number: str | None = Field(default=None, max_length=100)
+    tracking_url: str | None = Field(default=None, max_length=500)
+    internal_notes: str | None = None
+    lines: list[PurchaseReceiveLineInput] = Field(min_length=1)
 
 
-class StockBatchRead(BaseModel):
-    id: int
-    product_id: int
-    supplier_id: int | None
-    batch_number: str | None
-    expiry_date: date | None
-    purchase_price: Decimal
-    mrp: Decimal | None
-    per_unit_discount_percent: Decimal
-    quantity_available: Decimal
-    supplier_name: str | None = None
+class BillLineInput(APIModel):
+    item_id: int | None = None
+    account_id: int
+    quantity: Decimal = PositiveQuantity
+    rate: Decimal = Rate
+    discount_percent: Decimal = Field(default=Decimal(0), ge=0, le=100, max_digits=7, decimal_places=4)
+    tax_code_id: int | None = None
+    tds_tax_id: int | None = None
 
 
-class CheckoutLine(BaseModel):
-    product_id: int
-    unit_id: int
-    quantity: Decimal = Field(gt=0)
-    discount_percent: Decimal | None = Field(default=None, ge=0, le=100)
+class BillInput(APIModel):
+    vendor_id: int
+    purchase_order_id: int
+    delivery_address_id: int
+    order_number: str | None = Field(default=None, max_length=80)
+    bill_date: date
+    due_date: date | None = None
+    payment_terms: PaymentTerms = PaymentTerms.DUE_ON_RECEIPT
+    subject: str | None = Field(default=None, max_length=250)
+    tax_level: TaxLevel
+    transaction_tax_id: int | None = None
+    tcs_tax_id: int | None = None
+    discount_scope: DiscountScope = DiscountScope.NONE
+    order_discount: Decimal = Field(default=Decimal("0.00"), ge=0, max_digits=18, decimal_places=2)
+    adjustment: Decimal = Field(default=Decimal("0.00"), max_digits=18, decimal_places=2)
+    notes: str | None = None
+    pdf_template_id: str | None = Field(default=None, max_length=100)
+    custom_fields: dict[str, Any] = Field(default_factory=dict)
+    lines: list[BillLineInput] = Field(min_length=1)
+    client_total: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=2)
+
+    @model_validator(mode="after")
+    def validate_bill(self) -> BillInput:
+        if self.due_date is not None and self.due_date < self.bill_date:
+            raise ValueError("due_date must not precede bill_date")
+        if self.discount_scope != DiscountScope.ITEM and any(
+            line.discount_percent != 0 for line in self.lines
+        ):
+            raise ValueError("Line discounts are allowed only for ITEM discount scope")
+        return self
 
 
-class CheckoutPayment(BaseModel):
-    method: PaymentMethod
-    amount: Decimal = Field(gt=0)
+class VendorCreditLineInput(APIModel):
+    item_id: int | None = None
+    account_id: int
+    quantity: Decimal = PositiveQuantity
+    rate: Decimal = Rate
+    tax_code_id: int | None = None
+    tds_tax_id: int | None = None
 
 
-class CheckoutRequest(BaseModel):
-    invoice_id: int | None = None
-    customer_id: int | None = None
-    status: InvoiceStatus
-    items: list[CheckoutLine] = Field(min_length=1)
-    payments: list[CheckoutPayment] = Field(default_factory=list)
+class VendorCreditInput(APIModel):
+    vendor_id: int
+    delivery_address_id: int
+    order_number: str | None = Field(default=None, max_length=80)
+    credit_date: date
+    subject: str | None = Field(default=None, max_length=250)
+    tax_level: TaxLevel
+    transaction_tax_id: int | None = None
+    tcs_tax_id: int | None = None
+    discount_amount: Decimal = Field(default=Decimal("0.00"), ge=0, max_digits=18, decimal_places=2)
+    adjustment: Decimal = Field(default=Decimal("0.00"), max_digits=18, decimal_places=2)
+    notes: str | None = None
+    custom_fields: dict[str, Any] = Field(default_factory=dict)
+    lines: list[VendorCreditLineInput] = Field(min_length=1)
+    client_total: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=2)
 
 
-class InvoiceItemRead(BaseModel):
-    product_id: int
-    product_name: str
-    quantity: Decimal
-    unit_name: str
-    unit_factor_to_base: Decimal
-    unit_price: Decimal
-    discount_percent: Decimal
-    gst_percent: Decimal
-    line_total: Decimal
-    cgst: Decimal
-    sgst: Decimal
-
-    model_config = ConfigDict(from_attributes=True)
+class PaymentInput(APIModel):
+    vendor_id: int
+    bill_id: int
+    payment_amount: Decimal = Field(gt=0, max_digits=18, decimal_places=2)
+    payment_date: date
+    payment_mode: str = Field(min_length=1, max_length=32)
+    paid_through_account_id: int
+    reference_number: str | None = Field(default=None, max_length=100)
+    internal_notes: str | None = None
+    custom_fields: dict[str, Any] = Field(default_factory=dict)
 
 
-class PaymentRead(BaseModel):
-    method: PaymentMethod
-    amount: Decimal
-
-    model_config = ConfigDict(from_attributes=True)
+class CreditAllocationInput(APIModel):
+    vendor_credit_id: int
+    amount: Decimal = Field(gt=0, max_digits=18, decimal_places=2)
 
 
-class InvoiceRead(BaseModel):
-    id: int
-    invoice_number: str
-    status: InvoiceStatus
-    customer_id: int | None
-    subtotal: Decimal
-    discount_total: Decimal
-    cgst_total: Decimal
-    sgst_total: Decimal
-    total: Decimal
-    created_at: datetime
-    completed_at: datetime | None
-    items: list[InvoiceItemRead]
-    payments: list[PaymentRead]
+class BillSettlementInput(APIModel):
+    payments: list[PaymentInput] = Field(default_factory=list)
+    credit_allocations: list[CreditAllocationInput] = Field(default_factory=list)
 
-    model_config = ConfigDict(from_attributes=True)
+
+class BillUpdateSettlementInput(APIModel):
+    payment: PaymentInput | None = None
+    credit_allocation: CreditAllocationInput | None = None
