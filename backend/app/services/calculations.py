@@ -23,31 +23,26 @@ def calculate_document(
     order_discount: Decimal = ZERO,
     adjustment: Decimal = ZERO,
     transaction_tax_percent: Decimal = Decimal("0"),
-    tcs_percent: Decimal = Decimal("0"),
 ) -> dict[str, Any]:
     if not lines:
         raise DomainError("At least one line is required", 422)
-    if transaction_tax_percent < 0 or tcs_percent < 0:
+    if transaction_tax_percent < 0:
         raise DomainError("Tax rates cannot be negative", 422)
 
     calculated_lines: list[dict[str, Decimal]] = []
     subtotal = ZERO
     item_tax_total = ZERO
-    tds_total = ZERO
     for line in lines:
         quantity = decimal_value(line["quantity"])
         rate = decimal_value(line["rate"])
         discount_percent = decimal_value(line.get("discount_percent", 0))
         line_tax_percent = decimal_value(line.get("tax_percent", 0))
-        tds_percent = decimal_value(line.get("tds_percent", 0))
         if quantity <= 0 or rate < 0:
             raise DomainError("Line quantity must be positive and rate cannot be negative", 422)
         if not Decimal(0) <= discount_percent <= HUNDRED:
             raise DomainError("Discount percent must be between 0 and 100", 422)
         if line_tax_percent < 0 or line_tax_percent > HUNDRED:
             raise DomainError("Tax rate must be between 0 and 100", 422)
-        if tds_percent < 0 or tds_percent > HUNDRED:
-            raise DomainError("TDS rate must be between 0 and 100", 422)
         if discount_scope != DiscountScope.ITEM and discount_percent != 0:
             raise DomainError("Line discounts are allowed only for ITEM discount scope", 422)
 
@@ -55,13 +50,9 @@ def calculate_document(
         line_amount = money(gross * (HUNDRED - discount_percent) / HUNDRED)
         tax_percent = line_tax_percent if tax_level == TaxLevel.ITEM else ZERO
         line_tax = money(line_amount * tax_percent / HUNDRED)
-        line_tds = money(line_amount * tds_percent / HUNDRED)
         subtotal += line_amount
         item_tax_total += line_tax
-        tds_total += line_tds
-        calculated_lines.append(
-            {"line_amount": line_amount, "tax_amount": line_tax, "tds_amount": line_tds}
-        )
+        calculated_lines.append({"line_amount": line_amount, "tax_amount": line_tax})
 
     subtotal = money(subtotal)
     order_discount = money(order_discount)
@@ -78,9 +69,16 @@ def calculate_document(
     else:
         if transaction_tax_percent != 0:
             raise DomainError("Transaction tax rate is invalid for ITEM tax level", 422)
+        if discount_scope == DiscountScope.ORDER and order_discount and subtotal:
+            item_tax_total = ZERO
+            for source, calculated in zip(lines, calculated_lines):
+                tax_rate = decimal_value(source.get("tax_percent", 0))
+                calculated["tax_amount"] = money(
+                    calculated["line_amount"] * taxable_base / subtotal * tax_rate / HUNDRED
+                )
+                item_tax_total += calculated["tax_amount"]
         tax_amount = money(item_tax_total)
-    tcs_amount = money((taxable_base + tax_amount) * tcs_percent / HUNDRED)
-    total = money(taxable_base + tax_amount + tcs_amount + adjustment)
+    total = money(taxable_base + tax_amount + adjustment)
     if total < 0:
         raise DomainError("Document total cannot be negative", 422)
     return {
@@ -88,8 +86,6 @@ def calculate_document(
         "sub_total": subtotal,
         "discount_amount": order_discount,
         "tax_amount": tax_amount,
-        "tds_amount": money(tds_total),
-        "tcs_amount": tcs_amount,
         "adjustment": adjustment,
         "total": total,
     }

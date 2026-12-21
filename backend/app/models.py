@@ -115,8 +115,6 @@ class VendorCreditStatus(StrEnum):
 
 class TaxType(StrEnum):
     GST = "GST"
-    TDS = "TDS"
-    TCS = "TCS"
 
 
 class JournalKind(StrEnum):
@@ -374,6 +372,7 @@ class Item(ShopScoped, Base):
         CheckConstraint("weight_kg IS NULL OR weight_kg >= 0", name="ck_item_weight_nonnegative"),
         CheckConstraint("selling_price IS NULL OR selling_price >= 0", name="ck_item_price_nonnegative"),
         CheckConstraint("cost_price IS NULL OR cost_price >= 0", name="ck_item_cost_nonnegative"),
+        CheckConstraint("gst_rate_percent >= 0 AND gst_rate_percent <= 100", name="ck_item_gst_rate"),
         Index(
             "uq_items_shop_sku_active",
             "shop_id",
@@ -403,6 +402,9 @@ class Item(ShopScoped, Base):
     )
     unit_id: Mapped[int] = mapped_column(Integer, nullable=False)
     sku: Mapped[str | None] = mapped_column(String(80))
+    gst_rate_percent: Mapped[Decimal] = mapped_column(
+        Numeric(7, 4), nullable=False, default=18, server_default=text("18")
+    )
     description: Mapped[str | None] = mapped_column(Text)
     sales_info_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     selling_price: Mapped[Decimal | None] = mapped_column(Numeric(18, 2))
@@ -492,15 +494,15 @@ class PurchaseOrder(ShopScoped, Base):
     shipment_preference_id: Mapped[int | None] = mapped_column(Integer)
     tax_level: Mapped[TaxLevel] = mapped_column(enum_column(TaxLevel, "po_tax_level"))
     transaction_tax_id: Mapped[int | None] = mapped_column(Integer)
+    transaction_gst_percent: Mapped[Decimal | None] = mapped_column(Numeric(7, 2))
     discount_scope: Mapped[DiscountScope] = mapped_column(
         enum_column(DiscountScope, "po_discount_scope"), nullable=False, default=DiscountScope.NONE
     )
     order_discount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
+    order_discount_percent: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
     adjustment: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
-    tcs_tax_id: Mapped[int | None] = mapped_column(Integer)
     sub_total: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
     tax_amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
-    tcs_amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
     total: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
     notes: Mapped[str | None] = mapped_column(Text)
     terms_and_conditions: Mapped[str | None] = mapped_column(Text)
@@ -524,7 +526,6 @@ class PurchaseOrderItem(ShopScoped, Base):
         ForeignKeyConstraint(["shop_id", "item_id"], ["items.shop_id", "items.id"]),
         ForeignKeyConstraint(["shop_id", "account_id"], ["accounts.shop_id", "accounts.id"]),
         ForeignKeyConstraint(["shop_id", "tax_code_id"], ["tax_codes.shop_id", "tax_codes.id"]),
-        ForeignKeyConstraint(["shop_id", "tds_tax_id"], ["tax_codes.shop_id", "tax_codes.id"]),
         CheckConstraint(
             "quantity > 0 AND rate >= 0 AND received_qty >= 0 AND received_qty <= quantity",
             name="ck_po_item_qty_rate",
@@ -541,7 +542,7 @@ class PurchaseOrderItem(ShopScoped, Base):
     rate: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
     discount_percent: Mapped[Decimal] = mapped_column(Numeric(7, 4), nullable=False, default=0)
     tax_code_id: Mapped[int | None] = mapped_column(Integer)
-    tds_tax_id: Mapped[int | None] = mapped_column(Integer)
+    gst_rate_percent: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
     line_amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
     tax_amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
 
@@ -661,7 +662,6 @@ class Bill(ShopScoped, Base):
         ),
         ForeignKeyConstraint(["shop_id", "delivery_address_id"], ["addresses.shop_id", "addresses.id"]),
         ForeignKeyConstraint(["shop_id", "transaction_tax_id"], ["tax_codes.shop_id", "tax_codes.id"]),
-        ForeignKeyConstraint(["shop_id", "tcs_tax_id"], ["tax_codes.shop_id", "tax_codes.id"]),
         CheckConstraint("due_date IS NULL OR due_date >= bill_date", name="ck_bill_dates"),
         CheckConstraint(
             "total >= 0 AND balance_due >= 0 AND balance_due <= total",
@@ -683,7 +683,6 @@ class Bill(ShopScoped, Base):
     subject: Mapped[str | None] = mapped_column(String(250))
     tax_level: Mapped[TaxLevel] = mapped_column(enum_column(TaxLevel, "bill_tax_level"))
     transaction_tax_id: Mapped[int | None] = mapped_column(Integer)
-    tcs_tax_id: Mapped[int | None] = mapped_column(Integer)
     notes: Mapped[str | None] = mapped_column(Text)
     pdf_template_id: Mapped[str | None] = mapped_column(String(100))
     custom_fields: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
@@ -694,8 +693,6 @@ class Bill(ShopScoped, Base):
     )
     adjustment: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
     tax_amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
-    tcs_amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
-    tds_amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
     total: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
     balance_due: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
     status: Mapped[BillStatus] = mapped_column(
@@ -715,7 +712,6 @@ class BillItem(ShopScoped, Base):
         ForeignKeyConstraint(["shop_id", "item_id"], ["items.shop_id", "items.id"]),
         ForeignKeyConstraint(["shop_id", "account_id"], ["accounts.shop_id", "accounts.id"]),
         ForeignKeyConstraint(["shop_id", "tax_code_id"], ["tax_codes.shop_id", "tax_codes.id"]),
-        ForeignKeyConstraint(["shop_id", "tds_tax_id"], ["tax_codes.shop_id", "tax_codes.id"]),
         CheckConstraint("quantity > 0 AND rate >= 0", name="ck_bill_item_qty_rate"),
         CheckConstraint("discount_percent >= 0 AND discount_percent <= 100", name="ck_bill_item_discount"),
     )
@@ -726,10 +722,8 @@ class BillItem(ShopScoped, Base):
     rate: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
     discount_percent: Mapped[Decimal] = mapped_column(Numeric(7, 4), nullable=False, default=0)
     tax_code_id: Mapped[int | None] = mapped_column(Integer)
-    tds_tax_id: Mapped[int | None] = mapped_column(Integer)
     line_amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
     tax_amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
-    tds_amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
 
 
 class VendorCredit(ShopScoped, Base):
@@ -741,7 +735,6 @@ class VendorCredit(ShopScoped, Base):
         ForeignKeyConstraint(["shop_id", "vendor_id"], ["vendors.shop_id", "vendors.id"]),
         ForeignKeyConstraint(["shop_id", "delivery_address_id"], ["addresses.shop_id", "addresses.id"]),
         ForeignKeyConstraint(["shop_id", "transaction_tax_id"], ["tax_codes.shop_id", "tax_codes.id"]),
-        ForeignKeyConstraint(["shop_id", "tcs_tax_id"], ["tax_codes.shop_id", "tax_codes.id"]),
         CheckConstraint(
             "credits_remaining >= 0 AND total >= 0 AND credits_remaining <= total",
             name="ck_vendor_credit_balance",
@@ -757,14 +750,12 @@ class VendorCredit(ShopScoped, Base):
     subject: Mapped[str | None] = mapped_column(String(250))
     tax_level: Mapped[TaxLevel] = mapped_column(enum_column(TaxLevel, "credit_tax_level"))
     transaction_tax_id: Mapped[int | None] = mapped_column(Integer)
-    tcs_tax_id: Mapped[int | None] = mapped_column(Integer)
     notes: Mapped[str | None] = mapped_column(Text)
     custom_fields: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     sub_total: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
     discount_amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
     adjustment: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
     tax_amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
-    tcs_amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
     total: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
     credits_remaining: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
     status: Mapped[VendorCreditStatus] = mapped_column(
@@ -784,7 +775,6 @@ class VendorCreditItem(ShopScoped, Base):
         ForeignKeyConstraint(["shop_id", "item_id"], ["items.shop_id", "items.id"]),
         ForeignKeyConstraint(["shop_id", "account_id"], ["accounts.shop_id", "accounts.id"]),
         ForeignKeyConstraint(["shop_id", "tax_code_id"], ["tax_codes.shop_id", "tax_codes.id"]),
-        ForeignKeyConstraint(["shop_id", "tds_tax_id"], ["tax_codes.shop_id", "tax_codes.id"]),
         CheckConstraint("quantity > 0 AND rate >= 0", name="ck_vendor_credit_item_qty_rate"),
     )
     vendor_credit_id: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -793,7 +783,6 @@ class VendorCreditItem(ShopScoped, Base):
     quantity: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
     rate: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
     tax_code_id: Mapped[int | None] = mapped_column(Integer)
-    tds_tax_id: Mapped[int | None] = mapped_column(Integer)
     line_amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
     tax_amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
 

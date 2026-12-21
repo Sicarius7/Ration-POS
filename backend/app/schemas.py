@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import date
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -13,7 +13,6 @@ from app.models import (
     ItemType,
     PaymentTerms,
     TaxLevel,
-    TaxType,
 )
 
 PositiveQuantity = Field(gt=0, max_digits=18, decimal_places=4)
@@ -86,7 +85,7 @@ class UnitInput(APIModel):
 class TaxCodeInput(APIModel):
     code: str = Field(min_length=1, max_length=32)
     name: str = Field(min_length=1, max_length=120)
-    tax_type: TaxType
+    tax_type: Literal["GST"] = "GST"
     rate_percent: Decimal = Percent
     account_id: int | None = None
     is_active: bool = True
@@ -120,6 +119,7 @@ class ItemInput(APIModel):
     unit_id: int | None = None
     unit_new: InlineUnit | None = None
     sku: str | None = Field(default=None, max_length=80)
+    gst_rate_percent: Decimal = Field(default=Decimal("18"), ge=0, le=100, max_digits=7, decimal_places=4)
     identifiers: list[str] = Field(default_factory=list, max_length=100)
     description: str | None = None
     sales_info_enabled: bool = False
@@ -159,7 +159,7 @@ class PurchaseOrderLineInput(APIModel):
     rate: Decimal = Rate
     discount_percent: Decimal = Field(default=Decimal(0), ge=0, le=100, max_digits=7, decimal_places=4)
     tax_code_id: int | None = None
-    tds_tax_id: int | None = None
+    gst_rate_percent: Decimal | None = Field(default=None, ge=0, le=100, max_digits=5, decimal_places=2)
 
 
 class PurchaseOrderInput(APIModel):
@@ -173,10 +173,11 @@ class PurchaseOrderInput(APIModel):
     shipment_preference_new: NameInput | None = None
     tax_level: TaxLevel
     transaction_tax_id: int | None = None
+    transaction_gst_percent: Decimal | None = Field(default=None, ge=0, le=100, max_digits=5, decimal_places=2)
     discount_scope: DiscountScope = DiscountScope.NONE
     order_discount: Decimal = Field(default=Decimal("0.00"), ge=0, max_digits=18, decimal_places=2)
+    order_discount_percent: Decimal | None = Field(default=None, ge=0, le=100, max_digits=5, decimal_places=2)
     adjustment: Decimal = Field(default=Decimal("0.00"), max_digits=18, decimal_places=2)
-    tcs_tax_id: int | None = None
     notes: str | None = None
     terms_and_conditions: str | None = None
     pdf_template_id: str | None = Field(default=None, max_length=100)
@@ -194,6 +195,10 @@ class PurchaseOrderInput(APIModel):
             line.discount_percent != 0 for line in self.lines
         ):
             raise ValueError("Line discounts are allowed only for ITEM discount scope")
+        if self.discount_scope != DiscountScope.ORDER and self.order_discount_percent not in (None, Decimal(0)):
+            raise ValueError("Order discount percentage requires ORDER discount scope")
+        if self.tax_level != TaxLevel.TRANSACTION and self.transaction_gst_percent is not None:
+            raise ValueError("Transaction GST percentage requires TRANSACTION tax level")
         return self
 
 
@@ -223,7 +228,6 @@ class BillLineInput(APIModel):
     rate: Decimal = Rate
     discount_percent: Decimal = Field(default=Decimal(0), ge=0, le=100, max_digits=7, decimal_places=4)
     tax_code_id: int | None = None
-    tds_tax_id: int | None = None
 
 
 class BillInput(APIModel):
@@ -237,7 +241,6 @@ class BillInput(APIModel):
     subject: str | None = Field(default=None, max_length=250)
     tax_level: TaxLevel
     transaction_tax_id: int | None = None
-    tcs_tax_id: int | None = None
     discount_scope: DiscountScope = DiscountScope.NONE
     order_discount: Decimal = Field(default=Decimal("0.00"), ge=0, max_digits=18, decimal_places=2)
     adjustment: Decimal = Field(default=Decimal("0.00"), max_digits=18, decimal_places=2)
@@ -264,7 +267,6 @@ class VendorCreditLineInput(APIModel):
     quantity: Decimal = PositiveQuantity
     rate: Decimal = Rate
     tax_code_id: int | None = None
-    tds_tax_id: int | None = None
 
 
 class VendorCreditInput(APIModel):
@@ -275,7 +277,6 @@ class VendorCreditInput(APIModel):
     subject: str | None = Field(default=None, max_length=250)
     tax_level: TaxLevel
     transaction_tax_id: int | None = None
-    tcs_tax_id: int | None = None
     discount_amount: Decimal = Field(default=Decimal("0.00"), ge=0, max_digits=18, decimal_places=2)
     adjustment: Decimal = Field(default=Decimal("0.00"), max_digits=18, decimal_places=2)
     notes: str | None = None

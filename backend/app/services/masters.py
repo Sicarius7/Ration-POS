@@ -12,8 +12,6 @@ SYSTEM_ACCOUNTS = (
     ("BANK", "1010", "Bank", AccountType.ASSET),
     ("INVENTORY", "1200", "Inventory", AccountType.ASSET),
     ("GST_INPUT", "1300", "Input GST", AccountType.ASSET),
-    ("TCS_RECEIVABLE", "1310", "TCS Receivable", AccountType.ASSET),
-    ("TDS_PAYABLE", "2100", "TDS Payable", AccountType.LIABILITY),
     ("SALES", "4000", "Sales", AccountType.INCOME),
     ("COGS", "5100", "Cost of Goods Sold", AccountType.EXPENSE),
     ("PURCHASES", "5000", "Purchases", AccountType.EXPENSE),
@@ -142,8 +140,10 @@ def list_masters(
     query: str | None,
     limit: int,
     offset: int,
+    archived: bool = False,
 ):
-    statement = select(model).where(model.shop_id == shop_id, model.deleted_at.is_(None))
+    deletion_filter = model.deleted_at.is_not(None) if archived else model.deleted_at.is_(None)
+    statement = select(model).where(model.shop_id == shop_id, deletion_filter)
     if query:
         searchable = [getattr(model, "name")] if hasattr(model, "name") else []
         if hasattr(model, "code"):

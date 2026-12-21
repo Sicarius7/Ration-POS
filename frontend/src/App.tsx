@@ -1,11 +1,16 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { api, dateLabel, json, money, shopPath, text, type Row } from "./api";
 
-type Screen = "overview" | "items" | "orders" | "receives" | "bills" | "payments" | "credits" | "directory";
-type ModalKind = "shop" | "item" | "vendor" | "order" | "receive" | "bill" | "payment" | "apply-credit" | "credit" | "address" | "master-category" | "master-brand" | "master-manufacturer" | "master-unit" | "master-account" | "master-tax" | null;
+type Screen = "overview" | "items" | "orders" | "receives" | "bills" | "payments" | "credits" | "directory" | "master-data";
+type ModalKind = "shop" | "item" | "vendor" | "order" | "receive" | "bill" | "payment" | "apply-credit" | "credit" | "address" | "master-category" | "master-brand" | "master-manufacturer" | "master-unit" | "master-account" | "master-tax" | "master-shipment-preference" | null;
+type MasterCollection = "vendors" | "manufacturers" | "brands" | "categories" | "units" | "accounts" | "taxCodes" | "shipmentPreferences";
+type MasterRecords = Record<MasterCollection, Row[]>;
+type DocumentKind = "order" | "receive" | "bill" | "payment" | "credit";
+type DocumentEdit = { kind: DocumentKind; row: Row } | null;
 type DataSet = {
   shops: Row[];
   items: Row[];
+  archivedItems: Row[];
   vendors: Row[];
   accounts: Row[];
   addresses: Row[];
@@ -13,6 +18,8 @@ type DataSet = {
   brands: Row[];
   manufacturers: Row[];
   units: Row[];
+  shipmentPreferences: Row[];
+  archivedMasters: MasterRecords;
   taxCodes: Row[];
   orders: Row[];
   receives: Row[];
@@ -22,8 +29,10 @@ type DataSet = {
 };
 
 const emptyData: DataSet = {
-  shops: [], items: [], vendors: [], accounts: [], addresses: [], categories: [],
-  brands: [], manufacturers: [], units: [], taxCodes: [], orders: [], receives: [], bills: [],
+  shops: [], items: [], archivedItems: [], vendors: [], accounts: [], addresses: [], categories: [],
+  brands: [], manufacturers: [], units: [], shipmentPreferences: [],
+  archivedMasters: { vendors: [], manufacturers: [], brands: [], categories: [], units: [], accounts: [], taxCodes: [], shipmentPreferences: [] },
+  taxCodes: [], orders: [], receives: [], bills: [],
   payments: [], credits: [],
 };
 
@@ -36,6 +45,7 @@ const navigation: { id: Screen; label: string; icon: string; group: string }[] =
   { id: "payments", label: "Payments", icon: "credit", group: "Payables" },
   { id: "credits", label: "Vendor credits", icon: "rotate", group: "Payables" },
   { id: "directory", label: "Directory", icon: "users", group: "Manage" },
+  { id: "master-data", label: "Master Data", icon: "settings", group: "Manage" },
 ];
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -94,7 +104,11 @@ function App() {
   const [notice, setNotice] = useState("");
   const [modal, setModal] = useState<ModalKind>(null);
   const [pageForm, setPageForm] = useState<FormKind | null>(null);
+  const [editingMaster, setEditingMaster] = useState<MasterEdit>(null);
+  const [editingItem, setEditingItem] = useState<Row | null>(null);
+  const [editingDocument, setEditingDocument] = useState<DocumentEdit>(null);
   const [selectedBill, setSelectedBill] = useState<Row | null>(null);
+  const [detailRecord, setDetailRecord] = useState<{ title: string; row: Row } | null>(null);
   const [search, setSearch] = useState("");
   const [mobileNav, setMobileNav] = useState(false);
 
@@ -129,9 +143,11 @@ function App() {
       }
       localStorage.setItem("ration-shop-id", String(chosen));
       const base = shopPath(chosen);
-      const [items, vendors, accounts, addresses, categories, brands, manufacturers, units, taxCodes,
-        orders, receives, bills, payments, credits] = await Promise.all([
+      const [items, archivedItems, vendors, accounts, addresses, categories, brands, manufacturers, units, shipmentPreferences, taxCodes,
+        orders, receives, bills, payments, credits, archivedVendors, archivedManufacturers, archivedBrands, archivedCategories,
+        archivedUnits, archivedAccounts, archivedShipmentPreferences, archivedTaxCodes] = await Promise.all([
         api<Row[]>(`${base}/items?limit=200`),
+        api<Row[]>(`${base}/items?archived=true&limit=200`),
         api<Row[]>(`${base}/masters/vendors?limit=200`),
         api<Row[]>(`${base}/masters/accounts?limit=200`),
         api<Row[]>(`${base}/addresses`),
@@ -139,14 +155,27 @@ function App() {
         api<Row[]>(`${base}/masters/brands?limit=200`),
         api<Row[]>(`${base}/masters/manufacturers?limit=200`),
         api<Row[]>(`${base}/masters/units?limit=200`),
+        api<Row[]>(`${base}/masters/shipment-preferences?limit=200`),
         api<Row[]>(`${base}/masters/tax-codes?limit=200`),
         api<Row[]>(`${base}/purchase-orders?limit=200`),
         api<Row[]>(`${base}/purchase-receives?limit=200`),
         api<Row[]>(`${base}/bills?limit=200`),
         api<Row[]>(`${base}/payments-made?limit=200`),
         api<Row[]>(`${base}/vendor-credits?limit=200`),
+        api<Row[]>(`${base}/masters/vendors?archived=true&limit=200`),
+        api<Row[]>(`${base}/masters/manufacturers?archived=true&limit=200`),
+        api<Row[]>(`${base}/masters/brands?archived=true&limit=200`),
+        api<Row[]>(`${base}/masters/categories?archived=true&limit=200`),
+        api<Row[]>(`${base}/masters/units?archived=true&limit=200`),
+        api<Row[]>(`${base}/masters/accounts?archived=true&limit=200`),
+        api<Row[]>(`${base}/masters/shipment-preferences?archived=true&limit=200`),
+        api<Row[]>(`${base}/masters/tax-codes?archived=true&limit=200`),
       ]);
-      setData({ shops, items, vendors, accounts, addresses, categories, brands, manufacturers, units, taxCodes, orders, receives, bills, payments, credits });
+        const gstTaxCodes = taxCodes.filter((taxCode) => taxCode.tax_type === "GST");
+        const archivedGstTaxCodes = archivedTaxCodes.filter((taxCode) => taxCode.tax_type === "GST");
+      setData({ shops, items, archivedItems, vendors, accounts, addresses, categories, brands, manufacturers, units, shipmentPreferences,
+          archivedMasters: { vendors: archivedVendors, manufacturers: archivedManufacturers, brands: archivedBrands, categories: archivedCategories, units: archivedUnits, accounts: archivedAccounts, shipmentPreferences: archivedShipmentPreferences, taxCodes: archivedGstTaxCodes },
+          taxCodes: gstTaxCodes, orders, receives, bills, payments, credits });
     } catch (caught) {
       const message = caught instanceof Error ? caught.message : "Could not load workspace data";
       setError(message === "Internal Server Error"
@@ -173,6 +202,9 @@ function App() {
       setNotice(label);
       setModal(null);
       setPageForm(null);
+      setEditingMaster(null);
+      setEditingItem(null);
+      setEditingDocument(null);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "The operation could not be completed");
     } finally {
@@ -183,6 +215,9 @@ function App() {
   const openModal = (kind: ModalKind) => {
     setError("");
     if (kind && kind !== "shop" && kind !== "apply-credit") {
+      setEditingMaster(null);
+      setEditingItem(null);
+      setEditingDocument(null);
       setPageForm(kind);
       setModal(null);
       return;
@@ -194,10 +229,23 @@ function App() {
     setSearch("");
     setMobileNav(false);
     setPageForm(null);
+    setEditingMaster(null);
+    setEditingItem(null);
+    setEditingDocument(null);
+    setEditingDocument(null);
     setModal(null);
     setSelectedBill(null);
   };
   const selectedNav = navigation.find((item) => item.id === screen);
+  const editDocument = (kind: DocumentKind, row: Row) => {
+    setError("");
+    setEditingDocument({ kind, row });
+    setEditingMaster(null);
+    setEditingItem(null);
+    setDetailRecord(null);
+    setPageForm(kind);
+    setModal(null);
+  };
   const actions: Record<Screen, { label: string; kind: typeof modal } | null> = {
     overview: { label: "New purchase order", kind: "order" },
     items: { label: "Add item", kind: "item" },
@@ -207,6 +255,7 @@ function App() {
     payments: { label: "Record payment", kind: "payment" },
     credits: { label: "New vendor credit", kind: "credit" },
     directory: { label: "Add vendor", kind: "vendor" },
+    "master-data": null,
   };
 
   const counts = useMemo(() => ({
@@ -218,7 +267,7 @@ function App() {
       .reduce((sum, credit) => sum + Number(credit.credits_remaining ?? 0), 0),
   }), [data.bills, data.orders, data.credits]);
 
-  const pageTitle = pageForm ? modalTitle(pageForm) : selectedNav?.label ?? "Overview";
+  const pageTitle = pageForm ? editingItem ? "Edit item" : editingDocument ? `Edit ${formRecordLabel(editingDocument.kind)}` : editingMaster ? `Edit ${formRecordLabel(editingMaster.kind)}` : modalTitle(pageForm) : selectedNav?.label ?? "Overview";
 
   return (
     <div className="app-shell">
@@ -287,8 +336,8 @@ function App() {
           {error && <div className="alert alert-error"><span>{error}</span><button onClick={() => setError("")}><Icon name="close" size={16} /></button></div>}
           {loading && !data.shops.length ? <div className="loading-state"><div className="loader" /><span>Preparing your workspace…</span></div>
             : !shopId ? <ShopWelcome onCreate={() => openModal("shop")} />
-              : pageForm ? <WorkspaceFormPage kind={pageForm} onBack={() => setPageForm(null)}>
-                <WorkspaceForm kind={pageForm} data={data} shopId={shopId} busy={busy} initialBill={selectedBill} onRefresh={() => refresh(shopId)} onSubmit={(label, action) => void run(label, action)} />
+              : pageForm ? <WorkspaceFormPage title={pageTitle} subtitle={editingMaster || editingItem || editingDocument ? "Update this shop record and save your changes." : modalSubtitle(pageForm)} editing={Boolean(editingMaster || editingItem || editingDocument)} onBack={() => { setPageForm(null); setEditingMaster(null); setEditingItem(null); setEditingDocument(null); }}>
+                <WorkspaceForm kind={pageForm} data={data} shopId={shopId} busy={busy} initialBill={selectedBill} initialMaster={editingMaster} initialItem={editingItem} initialDocument={editingDocument} onRefresh={() => refresh(shopId)} onSubmit={(label, action) => void run(label, action)} />
               </WorkspaceFormPage>
               : <>
                 <div className="page-heading">
@@ -300,18 +349,52 @@ function App() {
                   </div>
                 </div>
                 {screen === "overview" && <Dashboard data={data} counts={counts} navigate={navigate} openModal={openModal} />}
-                {screen === "items" && <ItemsPage data={data} search={search} onDelete={(id) => void run("Item archived", () => api(`${shopPath(shopId)}/items/${id}`, { method: "DELETE" }))} />}
-                {screen === "orders" && <OrdersPage data={data} search={search} onSend={(id) => void run("Purchase order sent", () => api(`${shopPath(shopId)}/purchase-orders/${id}/send`, { method: "POST" }))} onCancel={(id) => void run("Purchase order cancelled", () => api(`${shopPath(shopId)}/purchase-orders/${id}/cancel`, { method: "POST" }))} />}
-                {screen === "receives" && <ReceivesPage data={data} search={search} onPost={(id) => void run("Stock updated from receipt", () => api(`${shopPath(shopId)}/purchase-receives/${id}/receive`, { method: "POST" }))} onCancel={(id) => void run("Receipt cancelled", () => api(`${shopPath(shopId)}/purchase-receives/${id}/cancel`, { method: "POST" }))} />}
-                {screen === "bills" && <BillsPage data={data} search={search} onOpen={(id) => void run("Bill opened", () => api(`${shopPath(shopId)}/bills/${id}/open`, json("POST")))} onVoid={(id) => void run("Bill voided", () => api(`${shopPath(shopId)}/bills/${id}/void`, { method: "POST" }))} onPay={(bill) => { setSelectedBill(bill); openModal("payment"); }} onApplyCredit={(bill) => { setSelectedBill(bill); openModal("apply-credit"); }} />}
-                {screen === "payments" && <PaymentsPage data={data} search={search} onVoid={(id) => void run("Payment voided", () => api(`${shopPath(shopId)}/payments-made/${id}/void`, { method: "POST" }))} onPost={(id) => void run("Payment posted", () => api(`${shopPath(shopId)}/payments-made/${id}/paid`, { method: "POST" }))} />}
-                {screen === "credits" && <CreditsPage data={data} search={search} onOpen={(id) => void run("Vendor credit opened", () => api(`${shopPath(shopId)}/vendor-credits/${id}/open`, { method: "POST" }))} onVoid={(id) => void run("Vendor credit voided", () => api(`${shopPath(shopId)}/vendor-credits/${id}/void`, { method: "POST" }))} />}
-                {screen === "directory" && <DirectoryPage data={data} search={search} onAddress={(kind) => openModal(kind ?? "address")} />}
+                {screen === "items" && <ItemsPage data={data} archivedItems={data.archivedItems} search={search} onView={(title, row) => setDetailRecord({ title, row })} onEdit={(item) => {
+                  setError("");
+                  setEditingItem(item);
+                  setEditingMaster(null);
+                  setEditingDocument(null);
+                  setPageForm("item");
+                }} onDelete={(item) => {
+                  if (!window.confirm(`Archive item "${value(item, "name", "this item")}"? It will be removed from active items.`)) return;
+                  void run("Item archived", () => api(`${shopPath(shopId)}/items/${item.id}`, { method: "DELETE" }));
+                }} onRestore={(id) => void run("Item restored", () => api(`${shopPath(shopId)}/items/${id}/restore`, { method: "POST" }))} />}
+                {screen === "orders" && <OrdersPage data={data} search={search} onView={(title, row) => setDetailRecord({ title, row })} onEdit={(row) => editDocument("order", row)} onSend={(id) => void run("Purchase order sent", () => api(`${shopPath(shopId)}/purchase-orders/${id}/send`, { method: "POST" }))} onCancel={(id) => void run("Purchase order cancelled", () => api(`${shopPath(shopId)}/purchase-orders/${id}/cancel`, { method: "POST" }))} />}
+                {screen === "receives" && <ReceivesPage data={data} search={search} onView={(title, row) => setDetailRecord({ title, row })} onEdit={(row) => editDocument("receive", row)} onPost={(id) => void run("Stock updated from receipt", () => api(`${shopPath(shopId)}/purchase-receives/${id}/receive`, { method: "POST" }))} onCancel={(id) => void run("Receipt cancelled", () => api(`${shopPath(shopId)}/purchase-receives/${id}/cancel`, { method: "POST" }))} />}
+                {screen === "bills" && <BillsPage data={data} search={search} onView={(title, row) => setDetailRecord({ title, row })} onEdit={(row) => editDocument("bill", row)} onOpen={(id) => void run("Bill opened", () => api(`${shopPath(shopId)}/bills/${id}/open`, json("POST")))} onVoid={(id) => void run("Bill voided", () => api(`${shopPath(shopId)}/bills/${id}/void`, { method: "POST" }))} onPay={(bill) => { setSelectedBill(bill); openModal("payment"); }} onApplyCredit={(bill) => { setSelectedBill(bill); openModal("apply-credit"); }} />}
+                {screen === "payments" && <PaymentsPage data={data} search={search} onView={(title, row) => setDetailRecord({ title, row })} onEdit={(row) => editDocument("payment", row)} onVoid={(id) => void run("Payment voided", () => api(`${shopPath(shopId)}/payments-made/${id}/void`, { method: "POST" }))} onPost={(id) => void run("Payment posted", () => api(`${shopPath(shopId)}/payments-made/${id}/paid`, { method: "POST" }))} />}
+                {screen === "credits" && <CreditsPage data={data} search={search} onView={(title, row) => setDetailRecord({ title, row })} onEdit={(row) => editDocument("credit", row)} onOpen={(id) => void run("Vendor credit opened", () => api(`${shopPath(shopId)}/vendor-credits/${id}/open`, { method: "POST" }))} onVoid={(id) => void run("Vendor credit voided", () => api(`${shopPath(shopId)}/vendor-credits/${id}/void`, { method: "POST" }))} />}
+                {screen === "directory" && <DirectoryPage data={data} search={search} onView={(title, row) => setDetailRecord({ title, row })} onEditVendor={(row) => {
+                  setError("");
+                  setEditingMaster({ kind: "vendor", row });
+                  setEditingItem(null);
+                  setEditingDocument(null);
+                  setPageForm("vendor");
+                }} onEditAddress={(row) => {
+                  setError("");
+                  setEditingMaster({ kind: "address", row });
+                  setEditingItem(null);
+                  setEditingDocument(null);
+                  setPageForm("address");
+                }} onAddress={(kind) => openModal(kind ?? "address")} onMasterData={() => navigate("master-data")} />}
+                {screen === "master-data" && <MasterDataPage data={data} search={search} onView={(title, row) => setDetailRecord({ title, row })} onAdd={(kind) => openModal(kind)} onEdit={(kind, row) => {
+                  setError("");
+                  setEditingMaster({ kind, row });
+                  setEditingItem(null);
+                  setEditingDocument(null);
+                  setPageForm(kind);
+                  setModal(null);
+                }} onRestore={(section, row) => void run(`${section.singular} restored`, () => api(`${shopPath(shopId)}/masters/${section.endpoint}/${row.id}/restore`, { method: "POST" }))} onDelete={(section, row) => {
+                  const recordName = value(row, "name", value(row, "code", section.singular));
+                  if (!window.confirm(`Archive ${section.singular.toLowerCase()} "${recordName}"? It will be removed from active lists.`)) return;
+                  void run(`${section.singular} archived`, () => api(`${shopPath(shopId)}/masters/${section.endpoint}/${row.id}`, { method: "DELETE" }));
+                }} />}
               </>}
         </div>
       </main>
 
       {notice && <div className="toast"><span className="toast-check"><Icon name="check" size={15} /></span>{notice}</div>}
+      {detailRecord && <Modal title={detailRecord.title} subtitle="Complete record details" onClose={() => setDetailRecord(null)}><RecordDetails row={detailRecord.row} /></Modal>}
       {modal && (shopId || modal === "shop") && <Modal title={modalTitle(modal)} subtitle={modalSubtitle(modal)} onClose={() => setModal(null)}>
         {modal === "shop" ? <ShopForm busy={busy} onSubmit={(payload) => void run("Shop created", async () => {
           const created = await api<Row>("/shops", json("POST", payload));
@@ -320,7 +403,7 @@ function App() {
           if (newShopId) { setShopId(newShopId); localStorage.setItem("ration-shop-id", String(newShopId)); }
           await refresh(newShopId);
         })} />
-          : shopId !== null ? <WorkspaceForm kind={modal} data={data} shopId={shopId} busy={busy} initialBill={selectedBill} onRefresh={() => refresh(shopId)} onSubmit={(label, action) => void run(label, action)} /> : null}
+          : shopId !== null ? <WorkspaceForm kind={modal} data={data} shopId={shopId} busy={busy} initialBill={selectedBill} initialMaster={null} initialItem={null} initialDocument={null} onRefresh={() => refresh(shopId)} onSubmit={(label, action) => void run(label, action)} /> : null}
       </Modal>}
     </div>
   );
@@ -329,7 +412,7 @@ function App() {
 function subtitleFor(screen: Screen) {
   const descriptions: Record<Screen, string> = {
     overview: "", items: "Your goods catalog, organized and ready for every purchase.", orders: "Create orders, track delivery, and keep your vendor commitments clear.",
-    receives: "Record partial deliveries and keep on-hand stock in sync.", bills: "Track vendor invoices, balances, and what needs attention.", payments: "Every outgoing payment, tied back to its bill.", credits: "Vendor credits available to apply against open bills.", directory: "The people and places behind your purchasing workflow.",
+    receives: "Record partial deliveries and keep on-hand stock in sync.", bills: "Track vendor invoices, balances, and what needs attention.", payments: "Every outgoing payment, tied back to its bill.", credits: "Vendor credits available to apply against open bills.", directory: "The people and places behind your purchasing workflow.", "master-data": "Manage the shared records used across your shop.",
   };
   return descriptions[screen];
 }
@@ -339,11 +422,11 @@ function ShopWelcome({ onCreate }: { onCreate: () => void }) {
     <div className="welcome-copy"><span className="eyebrow">YOUR NEW WORKSPACE</span><h2>Let’s get your shop set up.</h2><p>Create a shop to start managing your goods, purchase orders, stock receipts, and vendor bills in one place.</p><button className="button button-primary" onClick={onCreate}><Icon name="plus" size={17} /> Set up your shop</button></div></section>;
 }
 
-function WorkspaceFormPage({ kind, onBack, children }: { kind: FormKind; onBack: () => void; children: ReactNode }) {
+function WorkspaceFormPage({ title, subtitle, editing, onBack, children }: { title: string; subtitle: string; editing: boolean; onBack: () => void; children: ReactNode }) {
   return <section className="workspace-form-page">
     <div className="workspace-form-heading">
       <button className="button button-quiet button-small" type="button" onClick={onBack}><Icon name="arrow" size={15} /> Back</button>
-      <div><span className="eyebrow">WORKSPACE · NEW RECORD</span><h1>{modalTitle(kind)}</h1><p>{modalSubtitle(kind)}</p></div>
+      <div><span className="eyebrow">{editing ? "WORKSPACE · EDIT RECORD" : "WORKSPACE · NEW RECORD"}</span><h1>{title}</h1><p>{subtitle}</p></div>
     </div>
     <div className="panel workspace-form-panel">{children}</div>
   </section>;
@@ -413,43 +496,50 @@ function EmptyInline({ title, detail }: { title: string; detail: string }) {
   return <div className="empty-inline"><span className="empty-mark"><Icon name="spark" size={17} /></span><strong>{title}</strong><p>{detail}</p></div>;
 }
 
-function ItemsPage({ data, search, onDelete }: { data: DataSet; search: string; onDelete: (id: number) => void }) {
-  const rows = data.items.filter((item) => `${item.name} ${item.sku ?? ""} ${item.type}`.toLowerCase().includes(search.toLowerCase()));
-  return <><div className="summary-strip"><span><strong>{data.items.length}</strong> catalog items</span><span><strong>{data.categories.length}</strong> categories</span><span><strong>{data.brands.length}</strong> brands</span><span className="strip-note">GOODS only · Inventory tracking is automatic</span></div>
-    <section className="panel table-panel"><PanelTitle title="Goods catalog" detail="Items available to purchase and receive into stock" count={rows.length} /><Table columns={["Item", "SKU", "Category", "Unit", "Purchase cost", "Status", ""]} empty={rows.length === 0 ? "No items yet. Add a goods item to begin your catalog." : undefined}>
-      {rows.map((item) => <tr key={item.id}><td><div className="product-cell"><span className="product-thumb"><Icon name="box" size={19} /></span><div><strong>{value(item, "name")}</strong><small>{value(item, "item_type", "SINGLE_ITEM").replaceAll("_", " ")}</small></div></div></td><td className="mono">{value(item, "sku")}</td><td>{text(data.categories.find((row) => Number(row.id) === Number(item.category_id))?.name)}</td><td>{text(data.units.find((row) => Number(row.id) === Number(item.unit_id))?.abbreviation)}</td><td className="amount-cell">{item.purchase_info_enabled ? money(item.cost_price) : "—"}</td><td><span className="status status-success"><i /> Active</span></td><td><button className="row-action" title="Archive item" onClick={() => onDelete(Number(item.id))}><Icon name="dots" /></button></td></tr>)}
+function ItemsPage({ data, archivedItems, search, onView, onEdit, onDelete, onRestore }: { data: DataSet; archivedItems: Row[]; search: string; onView: (title: string, row: Row) => void; onEdit: (item: Row) => void; onDelete: (item: Row) => void; onRestore: (id: number) => void }) {
+  const [view, setView] = useState<"active" | "archived">("active");
+  const source = view === "active" ? data.items : archivedItems;
+  const rows = source.filter((item) => `${item.name} ${item.sku ?? ""} ${item.type}`.toLowerCase().includes(search.toLowerCase()));
+  const isArchived = view === "archived";
+  return <><div className="summary-strip"><span><strong>{data.items.length}</strong> active items</span><span><strong>{archivedItems.length}</strong> archived items</span><span className="strip-note">GOODS only · Inventory tracking is automatic</span></div>
+    <div className="item-view-tabs" role="tablist" aria-label="Item status">
+      <button type="button" role="tab" aria-selected={!isArchived} className={!isArchived ? "item-view-tab item-view-tab-active" : "item-view-tab"} onClick={() => setView("active")}>Active <small>{data.items.length}</small></button>
+      <button type="button" role="tab" aria-selected={isArchived} className={isArchived ? "item-view-tab item-view-tab-active" : "item-view-tab"} onClick={() => setView("archived")}>Archived <small>{archivedItems.length}</small></button>
+    </div>
+    <section className="panel table-panel"><PanelTitle title={isArchived ? "Archived items" : "Goods catalog"} detail={isArchived ? "Restore archived items to return them to the active catalog." : "Items available to purchase and receive into stock"} count={rows.length} /><Table columns={["Item", "SKU", "Category", "Unit", "Purchase cost", "Status", "Actions"]} empty={rows.length === 0 ? isArchived ? "No archived items." : "No items yet. Add a goods item to begin your catalog." : undefined}>
+      {rows.map((item) => <RecordRow key={item.id} row={item} title={isArchived ? "Archived item" : "Item"} onOpen={onView}><td><div className="product-cell"><span className="product-thumb"><Icon name="box" size={19} /></span><div><strong>{value(item, "name")}</strong><small>{value(item, "item_type", "SINGLE_ITEM").replaceAll("_", " ")}</small></div></div></td><td className="mono">{value(item, "sku")}</td><td>{text(data.categories.find((row) => Number(row.id) === Number(item.category_id))?.name)}</td><td>{text(data.units.find((row) => Number(row.id) === Number(item.unit_id))?.abbreviation)}</td><td className="amount-cell">{item.purchase_info_enabled ? money(item.cost_price) : "—"}</td><td><span className={`status ${isArchived ? "status-muted" : "status-success"}`}><i />{isArchived ? "Archived" : "Active"}</span></td><td><RowActions>{isArchived ? <button onClick={() => onRestore(Number(item.id))}>Unarchive</button> : <><button onClick={() => onEdit(item)}>Edit</button><button className="danger-action" onClick={() => onDelete(item)}>Archive</button></>}</RowActions></td></RecordRow>)}
     </Table></section></>;
 }
 
-function OrdersPage({ data, search, onSend, onCancel }: { data: DataSet; search: string; onSend: (id: number) => void; onCancel: (id: number) => void }) {
+function OrdersPage({ data, search, onView, onEdit, onSend, onCancel }: { data: DataSet; search: string; onView: (title: string, row: Row) => void; onEdit: (row: Row) => void; onSend: (id: number) => void; onCancel: (id: number) => void }) {
   const rows = data.orders.filter((row) => `${row.po_number} ${vendorName(data.vendors, row.vendor_id)} ${row.status}`.toLowerCase().includes(search.toLowerCase()));
   return <><div className="summary-strip"><span><strong>{data.orders.length}</strong> purchase orders</span><span><strong>{data.orders.filter((row) => row.status === "DRAFT").length}</strong> drafts</span><span><strong>{data.orders.filter((row) => row.status === "PARTIALLY_RECEIVED").length}</strong> partially received</span><span className="strip-note">Order → receive → stock</span></div>
     <section className="panel table-panel"><PanelTitle title="Purchase orders" detail="Track vendor orders from draft through delivery" count={rows.length} /><Table columns={["Order", "Vendor", "Order date", "Delivery", "Total", "Status", "Actions"]} empty={rows.length === 0 ? "No purchase orders match this view." : undefined}>
-      {rows.map((row) => <tr key={row.id}><td><strong className="table-primary">{value(row, "po_number")}</strong><small className="table-secondary">{value(row, "reference_number")}</small></td><td>{vendorName(data.vendors, row.vendor_id)}</td><td>{dateLabel(row.order_date)}</td><td>{dateLabel(row.delivery_date)}</td><td className="amount-cell">{money(row.total)}</td><td><Status status={row.status} /></td><td><RowActions>{row.status === "DRAFT" && <button onClick={() => onSend(Number(row.id))}>Send order</button>}{["SENT", "PARTIALLY_RECEIVED"].includes(activeStatus(row.status)) && <button className="danger-action" onClick={() => onCancel(Number(row.id))}>Cancel</button>}</RowActions></td></tr>)}
+      {rows.map((row) => <RecordRow key={row.id} row={row} title="Purchase order" onOpen={onView}><td><strong className="table-primary">{value(row, "po_number")}</strong><small className="table-secondary">{value(row, "reference_number")}</small></td><td>{vendorName(data.vendors, row.vendor_id)}</td><td>{dateLabel(row.order_date)}</td><td>{dateLabel(row.delivery_date)}</td><td className="amount-cell">{money(row.total)}</td><td><Status status={row.status} /></td><td><RowActions>{row.status === "DRAFT" && <><button onClick={() => onEdit(row)}>Edit</button><button onClick={() => onSend(Number(row.id))}>Send order</button></>}{["SENT", "PARTIALLY_RECEIVED"].includes(activeStatus(row.status)) && <button className="danger-action" onClick={() => onCancel(Number(row.id))}>Cancel</button>}</RowActions></td></RecordRow>)}
     </Table></section></>;
 }
 
-function ReceivesPage({ data, search, onPost, onCancel }: { data: DataSet; search: string; onPost: (id: number) => void; onCancel: (id: number) => void }) {
+function ReceivesPage({ data, search, onView, onEdit, onPost, onCancel }: { data: DataSet; search: string; onView: (title: string, row: Row) => void; onEdit: (row: Row) => void; onPost: (id: number) => void; onCancel: (id: number) => void }) {
   const rows = data.receives.filter((row) => `${row.receive_number} ${row.status} ${row.tracking_number ?? ""}`.toLowerCase().includes(search.toLowerCase()));
   return <><div className="info-banner"><span className="info-banner-icon"><Icon name="receive" /></span><span><strong>Stock changes when a receipt is posted.</strong><small>Draft receipts are safe to review. Posting updates per-shop stock and the purchase order quantities together.</small></span></div>
     <section className="panel table-panel"><PanelTitle title="Purchase receipts" detail="Partial deliveries are supported—remaining quantities stay open" count={rows.length} /><Table columns={["Receipt", "Purchase order", "Received date", "Tracking", "Status", "Actions"]} empty={rows.length === 0 ? "No receipts yet. Start from a sent purchase order." : undefined}>
-      {rows.map((row) => <tr key={row.id}><td><strong className="table-primary">{value(row, "receive_number")}</strong></td><td className="mono">PO #{text(row.purchase_order_id)}</td><td>{dateLabel(row.received_date)}</td><td>{value(row, "tracking_number")}</td><td><Status status={row.status} /></td><td><RowActions>{row.status === "DRAFT" && <button onClick={() => onPost(Number(row.id))}>Post receipt</button>}{row.status === "DRAFT" && <button className="danger-action" onClick={() => onCancel(Number(row.id))}>Cancel</button>}{row.status === "RECEIVED" && <button className="danger-action" onClick={() => onCancel(Number(row.id))}>Reverse receipt</button>}</RowActions></td></tr>)}
+      {rows.map((row) => <RecordRow key={row.id} row={row} title="Purchase receipt" onOpen={onView}><td><strong className="table-primary">{value(row, "receive_number")}</strong></td><td className="mono">PO #{text(row.purchase_order_id)}</td><td>{dateLabel(row.received_date)}</td><td>{value(row, "tracking_number")}</td><td><Status status={row.status} /></td><td><RowActions>{row.status === "DRAFT" && <><button onClick={() => onEdit(row)}>Edit</button><button onClick={() => onPost(Number(row.id))}>Post receipt</button><button className="danger-action" onClick={() => onCancel(Number(row.id))}>Cancel</button></>}{row.status === "RECEIVED" && <button className="danger-action" onClick={() => onCancel(Number(row.id))}>Reverse receipt</button>}</RowActions></td></RecordRow>)}
     </Table></section></>;
 }
 
-function BillsPage({ data, search, onOpen, onVoid, onPay, onApplyCredit }: { data: DataSet; search: string; onOpen: (id: number) => void; onVoid: (id: number) => void; onPay: (bill: Row) => void; onApplyCredit: (bill: Row) => void }) {
+function BillsPage({ data, search, onView, onEdit, onOpen, onVoid, onPay, onApplyCredit }: { data: DataSet; search: string; onView: (title: string, row: Row) => void; onEdit: (row: Row) => void; onOpen: (id: number) => void; onVoid: (id: number) => void; onPay: (bill: Row) => void; onApplyCredit: (bill: Row) => void }) {
   const rows = data.bills.filter((row) => `${row.bill_number} ${vendorName(data.vendors, row.vendor_id)} ${row.status}`.toLowerCase().includes(search.toLowerCase()));
   return <><div className="summary-strip"><span><strong>{data.bills.length}</strong> bills</span><span><strong>{data.bills.filter((row) => row.status === "DRAFT").length}</strong> drafts</span><span><strong>{rows.filter((row) => Number(row.balance_due) > 0 && !["DRAFT", "VOID"].includes(activeStatus(row.status))).length}</strong> with balance due</span><span className="strip-note">Open a bill to post payable entries</span></div>
     <section className="panel table-panel"><PanelTitle title="Vendor bills" detail="Open bills, review balances, and settle with payment or credits" count={rows.length} /><Table columns={["Bill", "Vendor", "Bill date", "Due date", "Total", "Balance due", "Status", "Actions"]} empty={rows.length === 0 ? "No bills recorded yet." : undefined}>
-      {rows.map((row) => <tr key={row.id}><td><strong className="table-primary">{value(row, "bill_number")}</strong><small className="table-secondary">PO #{text(row.purchase_order_id)}</small></td><td>{vendorName(data.vendors, row.vendor_id)}</td><td>{dateLabel(row.bill_date)}</td><td>{dateLabel(row.due_date)}</td><td className="amount-cell">{money(row.total)}</td><td className="amount-cell balance-cell">{money(row.balance_due)}</td><td><Status status={row.status} /></td><td><RowActions>{row.status === "DRAFT" && <button onClick={() => onOpen(Number(row.id))}>Open bill</button>}{["OPEN", "PARTIALLY_PAID"].includes(activeStatus(row.status)) && <button onClick={() => onPay(row)}>Record payment</button>}{["OPEN", "PARTIALLY_PAID"].includes(activeStatus(row.status)) && data.credits.some((credit) => Number(credit.vendor_id) === Number(row.vendor_id) && activeStatus(credit.status) === "OPEN" && Number(credit.credits_remaining) > 0) && <button onClick={() => onApplyCredit(row)}>Apply credit</button>}{!["VOID", "DRAFT"].includes(activeStatus(row.status)) && !hasPaidPayment(row) && <button className="danger-action" onClick={() => onVoid(Number(row.id))}>Void bill</button>}</RowActions></td></tr>)}
+      {rows.map((row) => <RecordRow key={row.id} row={row} title="Vendor bill" onOpen={onView}><td><strong className="table-primary">{value(row, "bill_number")}</strong><small className="table-secondary">PO #{text(row.purchase_order_id)}</small></td><td>{vendorName(data.vendors, row.vendor_id)}</td><td>{dateLabel(row.bill_date)}</td><td>{dateLabel(row.due_date)}</td><td className="amount-cell">{money(row.total)}</td><td className="amount-cell balance-cell">{money(row.balance_due)}</td><td><Status status={row.status} /></td><td><RowActions>{row.status === "DRAFT" && <><button onClick={() => onEdit(row)}>Edit</button><button onClick={() => onOpen(Number(row.id))}>Open bill</button></>}{["OPEN", "PARTIALLY_PAID"].includes(activeStatus(row.status)) && <button onClick={() => onPay(row)}>Record payment</button>}{["OPEN", "PARTIALLY_PAID"].includes(activeStatus(row.status)) && data.credits.some((credit) => Number(credit.vendor_id) === Number(row.vendor_id) && activeStatus(credit.status) === "OPEN" && Number(credit.credits_remaining) > 0) && <button onClick={() => onApplyCredit(row)}>Apply credit</button>}{!["VOID", "DRAFT"].includes(activeStatus(row.status)) && !hasPaidPayment(row) && <button className="danger-action" onClick={() => onVoid(Number(row.id))}>Void bill</button>}</RowActions></td></RecordRow>)}
     </Table></section></>;
 }
 
-function PaymentsPage({ data, search, onVoid, onPost }: { data: DataSet; search: string; onVoid: (id: number) => void; onPost: (id: number) => void }) {
+function PaymentsPage({ data, search, onView, onEdit, onVoid, onPost }: { data: DataSet; search: string; onView: (title: string, row: Row) => void; onEdit: (row: Row) => void; onVoid: (id: number) => void; onPost: (id: number) => void }) {
   const rows = data.payments.filter((row) => `${row.payment_number} ${row.reference_number ?? ""} ${row.status}`.toLowerCase().includes(search.toLowerCase()));
   return <><div className="summary-strip"><span><strong>{data.payments.length}</strong> payment records</span><span><strong>{data.payments.filter((row) => row.status === "DRAFT").length}</strong> drafts to post</span><span className="strip-note">Payments always settle a specific bill</span></div>
     <section className="panel table-panel"><PanelTitle title="Payments made" detail="Outgoing payments and their bill references" count={rows.length} /><Table columns={["Payment", "Bill", "Vendor", "Date", "Method", "Amount", "Status", "Actions"]} empty={rows.length === 0 ? "No payments recorded yet." : undefined}>
-      {rows.map((row) => <tr key={row.id}><td><strong className="table-primary">{value(row, "payment_number")}</strong><small className="table-secondary">{value(row, "reference_number")}</small></td><td className="mono">#{text(row.bill_id)}</td><td>{vendorName(data.vendors, row.vendor_id)}</td><td>{dateLabel(row.payment_date)}</td><td>{value(row, "payment_mode")}</td><td className="amount-cell">{money(row.payment_amount)}</td><td><Status status={row.status} /></td><td><RowActions>{row.status === "DRAFT" && <button onClick={() => onPost(Number(row.id))}>Mark paid</button>}{row.status === "PAID" && <button className="danger-action" onClick={() => onVoid(Number(row.id))}>Void payment</button>}</RowActions></td></tr>)}
+      {rows.map((row) => <RecordRow key={row.id} row={row} title="Payment" onOpen={onView}><td><strong className="table-primary">{value(row, "payment_number")}</strong><small className="table-secondary">{value(row, "reference_number")}</small></td><td className="mono">#{text(row.bill_id)}</td><td>{vendorName(data.vendors, row.vendor_id)}</td><td>{dateLabel(row.payment_date)}</td><td>{value(row, "payment_mode")}</td><td className="amount-cell">{money(row.payment_amount)}</td><td><Status status={row.status} /></td><td><RowActions>{row.status === "DRAFT" && <><button onClick={() => onEdit(row)}>Edit</button><button onClick={() => onPost(Number(row.id))}>Mark paid</button></>}{row.status === "PAID" && <button className="danger-action" onClick={() => onVoid(Number(row.id))}>Void payment</button>}</RowActions></td></RecordRow>)}
     </Table></section></>;
 }
 
@@ -457,22 +547,115 @@ function hasPaidPayment(bill: Row) {
   return Array.isArray(bill.payments) && bill.payments.some((payment) => activeStatus((payment as Row).status) === "PAID");
 }
 
-function CreditsPage({ data, search, onOpen, onVoid }: { data: DataSet; search: string; onOpen: (id: number) => void; onVoid: (id: number) => void }) {
+function CreditsPage({ data, search, onView, onEdit, onOpen, onVoid }: { data: DataSet; search: string; onView: (title: string, row: Row) => void; onEdit: (row: Row) => void; onOpen: (id: number) => void; onVoid: (id: number) => void }) {
   const rows = data.credits.filter((row) => `${row.credit_note_number} ${vendorName(data.vendors, row.vendor_id)} ${row.status}`.toLowerCase().includes(search.toLowerCase()));
   return <><div className="summary-strip"><span><strong>{data.credits.length}</strong> vendor credits</span><span><strong>{money(data.credits.reduce((sum, row) => sum + Number(row.credits_remaining ?? 0), 0))}</strong> available balance</span><span className="strip-note">Apply credits during bill settlement</span></div>
     <section className="panel table-panel"><PanelTitle title="Vendor credits" detail="Credit notes and the balances available to settle bills" count={rows.length} /><Table columns={["Credit note", "Vendor", "Credit date", "Total", "Available", "Status", "Actions"]} empty={rows.length === 0 ? "No vendor credits yet." : undefined}>
-      {rows.map((row) => <tr key={row.id}><td><strong className="table-primary">{value(row, "credit_note_number")}</strong><small className="table-secondary">{value(row, "subject")}</small></td><td>{vendorName(data.vendors, row.vendor_id)}</td><td>{dateLabel(row.credit_date)}</td><td className="amount-cell">{money(row.total)}</td><td className="amount-cell balance-cell">{money(row.credits_remaining)}</td><td><Status status={row.status} /></td><td><RowActions>{row.status === "DRAFT" && <button onClick={() => onOpen(Number(row.id))}>Open credit</button>}{row.status === "OPEN" && <button className="danger-action" onClick={() => onVoid(Number(row.id))}>Void credit</button>}</RowActions></td></tr>)}
+      {rows.map((row) => <RecordRow key={row.id} row={row} title="Vendor credit" onOpen={onView}><td><strong className="table-primary">{value(row, "credit_note_number")}</strong><small className="table-secondary">{value(row, "subject")}</small></td><td>{vendorName(data.vendors, row.vendor_id)}</td><td>{dateLabel(row.credit_date)}</td><td className="amount-cell">{money(row.total)}</td><td className="amount-cell balance-cell">{money(row.credits_remaining)}</td><td><Status status={row.status} /></td><td><RowActions>{row.status === "DRAFT" && <><button onClick={() => onEdit(row)}>Edit</button><button onClick={() => onOpen(Number(row.id))}>Open credit</button></>}{row.status === "OPEN" && <button className="danger-action" onClick={() => onVoid(Number(row.id))}>Void credit</button>}</RowActions></td></RecordRow>)}
     </Table></section></>;
 }
 
-function DirectoryPage({ data, search, onAddress }: { data: DataSet; search: string; onAddress: (kind?: ModalKind) => void }) {
+function DirectoryPage({ data, search, onView, onEditVendor, onEditAddress, onAddress, onMasterData }: { data: DataSet; search: string; onView: (title: string, row: Row) => void; onEditVendor: (row: Row) => void; onEditAddress: (row: Row) => void; onAddress: (kind?: ModalKind) => void; onMasterData: () => void }) {
   const vendors = data.vendors.filter((row) => `${row.name} ${row.email ?? ""} ${row.phone ?? ""}`.toLowerCase().includes(search.toLowerCase()));
   return <><div className="directory-grid">
-    <section className="panel directory-card"><PanelTitle title="Vendors" detail="Suppliers connected to this shop" count={vendors.length} /><div className="directory-list">{vendors.length === 0 ? <EmptyInline title="No vendors yet" detail="Add vendors to start creating purchase orders." /> : vendors.map((vendor) => <div key={vendor.id} className="directory-row"><span className="vendor-avatar">{value(vendor, "name", "V").slice(0, 1).toUpperCase()}</span><div className="directory-main"><strong>{value(vendor, "name")}</strong><small>{value(vendor, "email", value(vendor, "phone", "No contact details"))}</small></div><span className="terms-chip">{value(vendor, "payment_terms", "DUE_ON_RECEIPT").replaceAll("_", " ")}</span></div>)}</div></section>
+    <section className="panel directory-card"><PanelTitle title="Vendors" detail="Suppliers connected to this shop" count={vendors.length} /><div className="directory-list">{vendors.length === 0 ? <EmptyInline title="No vendors yet" detail="Add vendors to start creating purchase orders." /> : vendors.map((vendor) => <div key={vendor.id} className="directory-row record-surface" tabIndex={0} onClick={() => onView("Vendor", vendor)} onKeyDown={(event) => { if (event.target === event.currentTarget && event.key === "Enter") onView("Vendor", vendor); }}><span className="vendor-avatar">{value(vendor, "name", "V").slice(0, 1).toUpperCase()}</span><div className="directory-main"><strong>{value(vendor, "name")}</strong><small>{value(vendor, "email", value(vendor, "phone", "No contact details"))}</small></div><span className="terms-chip">{value(vendor, "payment_terms", "DUE_ON_RECEIPT").replaceAll("_", " ")}</span><button className="button button-quiet button-small" onClick={(event) => { event.stopPropagation(); onEditVendor(vendor); }}>Edit</button></div>)}</div></section>
     <section className="panel directory-card"><div className="panel-heading"><div><h3>Delivery addresses</h3><p>Shop addresses used on purchase documents</p></div><button className="button button-quiet button-small" onClick={() => onAddress()}><Icon name="plus" size={15} /> Add address</button></div>
-      <div className="directory-list">{data.addresses.filter((address) => address.owner_type === "SHOP").length === 0 ? <EmptyInline title="Add your shop address" detail="Purchase orders and bills need a delivery address." /> : data.addresses.filter((address) => address.owner_type === "SHOP").map((address) => <div key={address.id} className="address-row"><span className="address-pin"><Icon name="receive" size={16} /></span><div className="directory-main"><strong>{value(address, "label")}{Boolean(address.is_default) && <span className="default-chip">DEFAULT</span>}</strong><small>{value(address, "line1")}, {value(address, "city")}, {value(address, "state")} {value(address, "postal_code")}</small></div></div>)}</div></section>
+      <div className="directory-list">{data.addresses.filter((address) => address.owner_type === "SHOP").length === 0 ? <EmptyInline title="Add your shop address" detail="Purchase orders and bills need a delivery address." /> : data.addresses.filter((address) => address.owner_type === "SHOP").map((address) => <div key={address.id} className="address-row record-surface" tabIndex={0} onClick={() => onView("Delivery address", address)} onKeyDown={(event) => { if (event.target === event.currentTarget && event.key === "Enter") onView("Delivery address", address); }}><span className="address-pin"><Icon name="receive" size={16} /></span><div className="directory-main"><strong>{value(address, "label")}{Boolean(address.is_default) && <span className="default-chip">DEFAULT</span>}</strong><small>{value(address, "line1")}, {value(address, "city")}, {value(address, "state")} {value(address, "postal_code")}</small></div><button className="button button-quiet button-small" onClick={(event) => { event.stopPropagation(); onEditAddress(address); }}>Edit</button></div>)}</div></section>
   </div>
-  <section className="panel master-overview"><div className="panel-heading"><div><h3>Catalog organization</h3><p>Supporting records used across your shop</p></div><span className="small-label">MASTER DATA</span></div><div className="master-counts">{([["Categories", data.categories.length], ["Brands", data.brands.length], ["Manufacturers", data.manufacturers.length], ["Units", data.units.length], ["Accounts", data.accounts.length]] as [string, number][]).map(([label, count]) => <div key={label}><strong>{count}</strong><span>{label}</span></div>)}</div><p className="master-note">These records are shop-specific and are used to keep item, tax, and accounting data consistent.</p><div className="master-actions"><button onClick={() => onAddress("master-category")}>Add category</button><button onClick={() => onAddress("master-brand")}>Add brand</button><button onClick={() => onAddress("master-manufacturer")}>Add manufacturer</button><button onClick={() => onAddress("master-unit")}>Add unit</button><button onClick={() => onAddress("master-account")}>Add account</button><button onClick={() => onAddress("master-tax")}>Add tax code</button></div></section>
+    <section className="panel master-overview"><div className="panel-heading"><div><h3>Catalog organization</h3><p>Supporting records used across your shop</p></div><button className="button button-quiet button-small" onClick={onMasterData}>Manage master data <Icon name="arrow" size={14} /></button></div><div className="master-counts">{([ ["Categories", data.categories.length], ["Brands", data.brands.length], ["Manufacturers", data.manufacturers.length], ["Units", data.units.length], ["Accounts", data.accounts.length]] as [string, number][]).map(([label, count]) => <div key={label}><strong>{count}</strong><span>{label}</span></div>)}</div><p className="master-note">These records are shop-specific and are used to keep item, tax, and accounting data consistent.</p></section>
+  </>;
+}
+
+type MasterSection = {
+  key: MasterCollection;
+  endpoint: string;
+  label: string;
+  singular: string;
+  description: string;
+  kind: FormKind;
+  columns: { label: string; get: (row: Row) => string }[];
+  canEdit?: (row: Row) => boolean;
+  canDelete?: (row: Row) => boolean;
+};
+
+function MasterDataPage({ data, search, onView, onAdd, onEdit, onRestore, onDelete }: {
+  data: DataSet;
+  search: string;
+  onView: (title: string, row: Row) => void;
+  onAdd: (kind: FormKind) => void;
+  onEdit: (kind: FormKind, row: Row) => void;
+  onRestore: (section: MasterSection, row: Row) => void;
+  onDelete: (section: MasterSection, row: Row) => void;
+}) {
+  const sections: MasterSection[] = [
+    { key: "vendors", endpoint: "vendors", label: "Vendors", singular: "Vendor", description: "Suppliers connected to this shop.", kind: "vendor", columns: [
+      { label: "Vendor", get: (row) => value(row, "name") },
+      { label: "Contact", get: (row) => value(row, "email", value(row, "phone", "No contact details")) },
+      { label: "Payment terms", get: (row) => value(row, "payment_terms", "DUE_ON_RECEIPT").replaceAll("_", " ") },
+    ] },
+    { key: "manufacturers", endpoint: "manufacturers", label: "Manufacturers", singular: "Manufacturer", description: "Manufacturers referenced by catalog items.", kind: "master-manufacturer", columns: [
+      { label: "Name", get: (row) => value(row, "name") },
+    ] },
+    { key: "brands", endpoint: "brands", label: "Brands", singular: "Brand", description: "Brands used to organize catalog items.", kind: "master-brand", columns: [
+      { label: "Name", get: (row) => value(row, "name") },
+    ] },
+    { key: "categories", endpoint: "categories", label: "Categories", singular: "Category", description: "Categories used to classify catalog items.", kind: "master-category", columns: [
+      { label: "Name", get: (row) => value(row, "name") },
+    ] },
+    { key: "units", endpoint: "units", label: "Units", singular: "Unit", description: "Units of measure available on catalog items.", kind: "master-unit", columns: [
+      { label: "Name", get: (row) => value(row, "name") },
+      { label: "Abbreviation", get: (row) => value(row, "abbreviation") },
+    ] },
+    { key: "accounts", endpoint: "accounts", label: "Accounts", singular: "Account", description: "Shop chart of accounts used by purchasing and payables.", kind: "master-account", columns: [
+      { label: "Code", get: (row) => value(row, "code") },
+      { label: "Account", get: (row) => value(row, "name") },
+      { label: "Type", get: (row) => value(row, "account_type").replaceAll("_", " ") },
+      { label: "Scope", get: (row) => row.is_system ? "System" : "Custom" },
+    ], canEdit: (row) => !Boolean(row.is_system), canDelete: (row) => !Boolean(row.is_system) },
+    { key: "taxCodes", endpoint: "tax-codes", label: "GST codes", singular: "GST code", description: "GST rates configured for this shop.", kind: "master-tax", columns: [
+      { label: "Code", get: (row) => value(row, "code") },
+      { label: "Name", get: (row) => value(row, "name") },
+      { label: "Type", get: (row) => value(row, "tax_type") },
+      { label: "Rate", get: (row) => `${value(row, "rate_percent", "0")}%` },
+      { label: "Status", get: (row) => row.is_active ? "Active" : "Inactive" },
+    ] },
+    { key: "shipmentPreferences", endpoint: "shipment-preferences", label: "Shipment preferences", singular: "Shipment preference", description: "Reusable shipping methods for purchase orders.", kind: "master-shipment-preference", columns: [
+      { label: "Name", get: (row) => value(row, "name") },
+    ] },
+  ];
+  const [selectedKey, setSelectedKey] = useState<MasterCollection>("vendors");
+  const [view, setView] = useState<"active" | "archived">("active");
+  const section = sections.find((entry) => entry.key === selectedKey) ?? sections[0];
+  const sourceRows = view === "active" ? data[section.key] : data.archivedMasters[section.key];
+  const rows = sourceRows.filter((row) =>
+    `${row.name ?? ""} ${row.code ?? ""} ${row.email ?? ""} ${row.phone ?? ""} ${row.abbreviation ?? ""} ${row.tax_type ?? ""}`
+      .toLowerCase().includes(search.toLowerCase())
+  );
+
+  return <>
+    <div className="item-view-tabs" role="tablist" aria-label="Master record status">
+      <button type="button" role="tab" aria-selected={view === "active"} className={view === "active" ? "item-view-tab item-view-tab-active" : "item-view-tab"} onClick={() => setView("active")}>Active <small>{data[section.key].length}</small></button>
+      <button type="button" role="tab" aria-selected={view === "archived"} className={view === "archived" ? "item-view-tab item-view-tab-active" : "item-view-tab"} onClick={() => setView("archived")}>Archived <small>{data.archivedMasters[section.key].length}</small></button>
+    </div>
+    <div className="master-data-tabs" role="tablist" aria-label="Master data types">
+      {sections.map((entry) => <button key={entry.key} type="button" role="tab" aria-selected={entry.key === selectedKey} className={`master-data-tab ${entry.key === selectedKey ? "master-data-tab-active" : ""}`} onClick={() => setSelectedKey(entry.key)}>
+        <span>{entry.label}</span><small>{(view === "active" ? data[entry.key] : data.archivedMasters[entry.key]).length}</small>
+      </button>)}
+    </div>
+    <section className="panel table-panel master-data-panel" role="tabpanel">
+      <div className="master-data-heading"><div><h3>{view === "archived" ? `Archived ${section.label.toLowerCase()}` : section.label}</h3><p>{view === "archived" ? "Restore a record to make it available in this shop again." : section.description}</p></div>{view === "active" && <button className="button button-primary button-small" onClick={() => onAdd(section.kind)}><Icon name="plus" size={15} /> Add {section.singular.toLowerCase()}</button>}</div>
+      <Table columns={[...section.columns.map((column) => column.label), "Actions"]} empty={rows.length === 0 ? `No ${view === "archived" ? "archived " : ""}${section.label.toLowerCase()} found${search ? " matching this search" : ""}.` : undefined}>
+        {rows.map((row) => <RecordRow key={row.id} row={row} title={section.singular} onOpen={onView}>
+          {section.columns.map((column) => <td key={column.label}>{column.get(row)}</td>)}
+          <td><RowActions>{view === "archived"
+            ? <button onClick={() => onRestore(section, row)}>Unarchive</button>
+            : section.canEdit?.(row) === false
+              ? <button disabled title="System accounts cannot be changed or deleted">Protected</button>
+              : <><button onClick={() => onEdit(section.kind, row)}>Edit</button><button className="danger-action" onClick={() => onDelete(section, row)}>Archive</button></>}</RowActions></td>
+        </RecordRow>)}
+      </Table>
+      <p className="master-data-note">Archiving removes a record from active lists. Records in use cannot be deleted.</p>
+    </section>
   </>;
 }
 
@@ -482,6 +665,41 @@ function PanelTitle({ title, detail, count }: { title: string; detail: string; c
 
 function Table({ columns, children, empty }: { columns: string[]; children: ReactNode; empty?: string }) {
   return <div className="table-scroll"><table><thead><tr>{columns.map((column, index) => <th key={`${column}-${index}`}>{column}</th>)}</tr></thead><tbody>{empty ? <tr><td colSpan={columns.length}><div className="table-empty"><span className="empty-mark"><Icon name="spark" size={18} /></span><strong>{empty}</strong></div></td></tr> : children}</tbody></table></div>;
+}
+
+function RecordRow({ row, title, onOpen, children }: { row: Row; title: string; onOpen: (title: string, row: Row) => void; children: ReactNode }) {
+  const open = () => onOpen(title, row);
+  return <tr className="record-row" tabIndex={0} aria-label={`View ${title.toLowerCase()} details`} onClick={(event) => {
+    if ((event.target as HTMLElement).closest("button")) return;
+    open();
+  }} onKeyDown={(event) => {
+    if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
+      event.preventDefault();
+      open();
+    }
+  }}>{children}</tr>;
+}
+
+function RecordDetails({ row }: { row: Row }) {
+  return <div className="record-details"><DetailEntries value={row} /></div>;
+}
+
+function DetailEntries({ value: record }: { value: unknown }) {
+  if (Array.isArray(record)) return record.length ? <div className="detail-list">{record.map((entry, index) => <section className="detail-entry" key={index}><DetailValue value={entry} /></section>)}</div> : <span className="detail-empty">None</span>;
+  if (record && typeof record === "object") return <dl className="detail-grid">{Object.entries(record).map(([key, value]) => <div className="detail-field" key={key}><dt>{detailLabel(key)}</dt><dd><DetailValue value={value} /></dd></div>)}</dl>;
+  return <DetailValue value={record} />;
+}
+
+function DetailValue({ value: detail }: { value: unknown }) {
+  if (detail === null || detail === undefined || detail === "") return <span className="detail-empty">—</span>;
+  if (Array.isArray(detail)) return <DetailEntries value={detail} />;
+  if (typeof detail === "object") return <DetailEntries value={detail} />;
+  if (typeof detail === "boolean") return <span>{detail ? "Yes" : "No"}</span>;
+  return <span>{String(detail)}</span>;
+}
+
+function detailLabel(key: string) {
+  return key.replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
 }
 
 function RowActions({ children }: { children: ReactNode }) {
@@ -502,13 +720,14 @@ function ShopForm({ busy, onSubmit }: { busy: boolean; onSubmit: (payload: Recor
 }
 
 type FormKind = Exclude<ModalKind, "shop" | null>;
+type MasterEdit = { kind: FormKind; row: Row } | null;
 
-function WorkspaceForm({ kind, data, shopId, busy, initialBill, onRefresh, onSubmit }: { kind: FormKind; data: DataSet; shopId: number; busy: boolean; initialBill: Row | null; onRefresh: () => Promise<void>; onSubmit: (label: string, action: () => Promise<unknown>) => void }) {
+function WorkspaceForm({ kind, data, shopId, busy, initialBill, initialMaster, initialItem, initialDocument, onRefresh, onSubmit }: { kind: FormKind; data: DataSet; shopId: number; busy: boolean; initialBill: Row | null; initialMaster: MasterEdit; initialItem: Row | null; initialDocument: DocumentEdit; onRefresh: () => Promise<void>; onSubmit: (label: string, action: () => Promise<unknown>) => void }) {
   const base = shopPath(shopId);
-  const [vendorId, setVendorId] = useState("");
-  const [orderId, setOrderId] = useState("");
-  const [billId, setBillId] = useState(initialBill ? String(initialBill.id) : "");
-  const [addressId, setAddressId] = useState("");
+  const [vendorId, setVendorId] = useState(initialMaster?.kind === "vendor" ? String(initialMaster.row.id) : String(initialDocument?.row.vendor_id ?? ""));
+  const [orderId, setOrderId] = useState(initialDocument && ["receive", "bill"].includes(initialDocument.kind) ? String(initialDocument.row.purchase_order_id ?? "") : "");
+  const [billId, setBillId] = useState(initialBill ? String(initialBill.id) : initialDocument?.kind === "payment" ? String(initialDocument.row.bill_id ?? "") : "");
+  const [addressId, setAddressId] = useState(String(initialMaster?.kind === "address" ? initialMaster.row.id : initialDocument?.row.delivery_address_id ?? ""));
   const [inlineMaster, setInlineMaster] = useState<"category" | "brand" | "manufacturer" | "unit" | null>(null);
   const [inlineMasterName, setInlineMasterName] = useState("");
   const [inlineMasterAbbreviation, setInlineMasterAbbreviation] = useState("");
@@ -516,20 +735,101 @@ function WorkspaceForm({ kind, data, shopId, busy, initialBill, onRefresh, onSub
   const [inlineMasterBusy, setInlineMasterBusy] = useState(false);
   const [itemImages, setItemImages] = useState<{ front: File | null; rear: File | null; other: File[] }>({ front: null, rear: null, other: [] });
   const [imageError, setImageError] = useState("");
-  const [lines, setLines] = useState<{ item_id: string; account_id: string; quantity: string; rate: string; discount_percent: string; tax_code_id: string; tds_tax_id: string }[]>([{ item_id: "", account_id: "", quantity: "1", rate: "0", discount_percent: "0", tax_code_id: "", tds_tax_id: "" }]);
+  const [lines, setLines] = useState<{ item_id: string; account_id: string; quantity: string; rate: string; discount_percent: string; tax_code_id: string; gst_rate_percent: string }[]>(() => {
+    const source = initialDocument && ["order", "bill", "credit"].includes(initialDocument.kind) && Array.isArray(initialDocument.row.lines) ? initialDocument.row.lines as Row[] : [];
+    return source.length ? source.map((line) => ({
+      item_id: String(line.item_id ?? ""), account_id: String(line.account_id ?? ""), quantity: String(line.quantity ?? "1"),
+      rate: String(line.rate ?? "0"), discount_percent: String(line.discount_percent ?? "0"),
+      tax_code_id: String(line.tax_code_id ?? ""),
+      gst_rate_percent: String(line.gst_rate_percent ?? data.taxCodes.find((code) => Number(code.id) === Number(line.tax_code_id))?.rate_percent ?? data.items.find((item) => Number(item.id) === Number(line.item_id))?.gst_rate_percent ?? "18"),
+    })) : [{ item_id: "", account_id: "", quantity: "1", rate: "0", discount_percent: "0", tax_code_id: "", gst_rate_percent: "18" }];
+  });
   const [openBillNow, setOpenBillNow] = useState(false);
-  const [fields, setFields] = useState<Record<string, string>>({
-    name: "", sku: "", category_id: "", brand_id: "", brand_new_name: "", manufacturer_id: "", manufacturer_new_name: "", unit_id: "", unit_name: "", unit_abbreviation: "",
+  const [fields, setFields] = useState<Record<string, string>>(() => ({
+    name: "", sku: "", category_id: "", brand_id: "", brand_new_name: "", manufacturer_id: "", manufacturer_new_name: "", unit_id: "", unit_name: "", unit_abbreviation: "", gst_rate_percent: "18",
     item_type: "SINGLE_ITEM", identifiers: "", length_cm: "", width_cm: "", height_cm: "", weight_kg: "",
     cost_price: "", selling_price: "", sales_info_enabled: "false", sales_account_id: "", sales_description: "", purchase_description: "", is_returnable: "true", description: "", email: "", phone: "", tax_registration_id: "",
     order_date: today(), delivery_date: "", bill_date: today(), due_date: "", received_date: today(), credit_date: today(),
-    order_number: "", reference_number: "", adjustment: "0", discount_scope: "NONE", order_discount: "0", tax_level: "TRANSACTION",
-    transaction_tax_id: "", tcs_tax_id: "", discount_amount: "0",
+    order_number: "", reference_number: "", adjustment: "0", discount_scope: "ORDER", order_discount: "0", tax_level: "ITEM",
+    transaction_tax_id: "", transaction_gst_percent: "18", shipment_preference_id: "", terms_and_conditions: "", discount_amount: "0",
     initial_payment: "", initial_credit_id: "", initial_credit_amount: "",
     abbreviation: "", code: "", account_type: "EXPENSE", tax_type: "GST", rate_percent: "", account_id: "",
-    payment_terms: "DUE_ON_RECEIPT", quantity: "1", amount: "", payment_mode: "BANK_TRANSFER",
+    payment_terms: "DUE_ON_RECEIPT", is_active: "true", quantity: "1", amount: "", payment_mode: "BANK_TRANSFER",
     tracking_number: "", tracking_url: "", subject: "", notes: "", line1: "", line2: "", city: "", state: "", postal_code: "", label: "",
-  });
+    ...(initialMaster ? {
+      name: value(initialMaster.row, "name", ""),
+      code: value(initialMaster.row, "code", ""),
+      account_type: value(initialMaster.row, "account_type", "EXPENSE"),
+      tax_type: value(initialMaster.row, "tax_type", "GST"),
+      rate_percent: value(initialMaster.row, "rate_percent", ""),
+      account_id: value(initialMaster.row, "account_id", ""),
+      abbreviation: value(initialMaster.row, "abbreviation", ""),
+      is_active: String(initialMaster.row.is_active ?? true),
+      email: value(initialMaster.row, "email", ""),
+      phone: value(initialMaster.row, "phone", ""),
+      tax_registration_id: value(initialMaster.row, "tax_registration_id", ""),
+      payment_terms: value(initialMaster.row, "payment_terms", "DUE_ON_RECEIPT"),
+      notes: value(initialMaster.row, initialMaster.kind === "master-account" ? "description" : "notes", ""),
+    } : {}),
+    ...(initialItem ? {
+      name: value(initialItem, "name", ""),
+      sku: value(initialItem, "sku", ""),
+      category_id: value(initialItem, "category_id", ""),
+      brand_id: value(initialItem, "brand_id", ""),
+      manufacturer_id: value(initialItem, "manufacturer_id", ""),
+      unit_id: value(initialItem, "unit_id", ""),
+      gst_rate_percent: value(initialItem, "gst_rate_percent", "18"),
+      item_type: value(initialItem, "item_type", "SINGLE_ITEM"),
+      identifiers: Array.isArray(initialItem.identifiers) ? initialItem.identifiers.map(String).join(", ") : "",
+      length_cm: value(initialItem, "length_cm", ""),
+      width_cm: value(initialItem, "width_cm", ""),
+      height_cm: value(initialItem, "height_cm", ""),
+      weight_kg: value(initialItem, "weight_kg", ""),
+      cost_price: initialItem.purchase_info_enabled ? value(initialItem, "cost_price", "") : "",
+      purchase_account_id: value(initialItem, "purchase_account_id", ""),
+      preferred_vendor_id: value(initialItem, "preferred_vendor_id", ""),
+      selling_price: value(initialItem, "selling_price", ""),
+      sales_info_enabled: String(Boolean(initialItem.sales_info_enabled)),
+      sales_account_id: value(initialItem, "sales_account_id", ""),
+      sales_description: value(initialItem, "sales_description", ""),
+      purchase_description: value(initialItem, "purchase_description", ""),
+      is_returnable: String(initialItem.is_returnable ?? true),
+      description: value(initialItem, "description", ""),
+    } : {}),
+    ...(initialMaster?.kind === "address" ? {
+      label: value(initialMaster.row, "label", ""), line1: value(initialMaster.row, "line1", ""),
+      line2: value(initialMaster.row, "line2", ""), city: value(initialMaster.row, "city", ""),
+      state: value(initialMaster.row, "state", ""), postal_code: value(initialMaster.row, "postal_code", ""),
+    } : {}),
+    ...(initialDocument ? {
+      order_date: value(initialDocument.row, "order_date", today()),
+      delivery_date: value(initialDocument.row, "delivery_date", ""),
+      bill_date: value(initialDocument.row, "bill_date", today()),
+      due_date: value(initialDocument.row, "due_date", ""),
+      received_date: value(initialDocument.row, initialDocument.kind === "payment" ? "payment_date" : "received_date", today()),
+      credit_date: value(initialDocument.row, "credit_date", today()),
+      order_number: value(initialDocument.row, "order_number", ""),
+      reference_number: value(initialDocument.row, "reference_number", ""),
+      adjustment: value(initialDocument.row, "adjustment", "0"),
+      discount_amount: value(initialDocument.row, "discount_amount", "0"),
+      discount_scope: value(initialDocument.row, "discount_scope", "NONE") === "NONE" ? "ORDER" : value(initialDocument.row, "discount_scope", "ORDER"),
+      order_discount: initialDocument.kind === "order" ? String(initialDocument.row.order_discount_percent ?? (Number(initialDocument.row.sub_total) ? Number((Number(initialDocument.row.order_discount ?? 0) * 100 / Number(initialDocument.row.sub_total)).toFixed(2)) : 0)) : value(initialDocument.row, "order_discount", "0"),
+      tax_level: value(initialDocument.row, "tax_level", "TRANSACTION"),
+      transaction_tax_id: value(initialDocument.row, "transaction_tax_id", ""),
+      transaction_gst_percent: String(initialDocument.row.transaction_gst_percent ?? data.taxCodes.find((code) => Number(code.id) === Number(initialDocument.row.transaction_tax_id))?.rate_percent ?? "18"),
+      shipment_preference_id: value(initialDocument.row, "shipment_preference_id", ""),
+      terms_and_conditions: value(initialDocument.row, "terms_and_conditions", ""),
+      payment_terms: value(initialDocument.row, "payment_terms", "DUE_ON_RECEIPT"),
+      payment_mode: value(initialDocument.row, "payment_mode", "BANK_TRANSFER"),
+      paid_through_account_id: value(initialDocument.row, "paid_through_account_id", ""),
+      amount: value(initialDocument.row, "payment_amount", ""),
+      tracking_number: value(initialDocument.row, "tracking_number", ""),
+      tracking_url: value(initialDocument.row, "tracking_url", ""),
+      subject: value(initialDocument.row, "subject", ""),
+      notes: value(initialDocument.row, initialDocument.kind === "receive" ? "internal_notes" : "notes", value(initialDocument.row, "internal_notes", "")),
+      ...(initialDocument.kind === "receive" && Array.isArray(initialDocument.row.lines) ? Object.fromEntries((initialDocument.row.lines as Row[]).map((line) => [`receive_${line.purchase_order_item_id}`, String(line.quantity_to_receive ?? "0")])) : {}),
+    } : {}),
+  }));
   const set = (key: string, val: string) => setFields((previous) => ({ ...previous, [key]: val }));
   const vendorAddresses = data.addresses.filter((address) => address.owner_type === "SHOP");
   const defaultAddress = vendorAddresses.find((address) => address.is_default) ?? vendorAddresses[0];
@@ -551,7 +851,7 @@ function WorkspaceForm({ kind, data, shopId, busy, initialBill, onRefresh, onSub
     if (!addressId && defaultAddress) setAddressId(String(defaultAddress.id));
   }, [addressId, defaultAddress]);
   useEffect(() => {
-    if (kind === "bill" && orderId && orderLines.length > 0) {
+    if (kind === "bill" && !initialDocument && orderId && orderLines.length > 0) {
       setLines(orderLines.map((line) => ({
         item_id: String(line.item_id),
         account_id: String(line.account_id),
@@ -559,25 +859,26 @@ function WorkspaceForm({ kind, data, shopId, busy, initialBill, onRefresh, onSub
         rate: String(line.rate),
         discount_percent: String(line.discount_percent ?? 0),
         tax_code_id: "",
-        tds_tax_id: String(line.tds_tax_id ?? ""),
+        gst_rate_percent: String(data.items.find((item) => Number(item.id) === Number(line.item_id))?.gst_rate_percent ?? "18"),
       })));
     }
   }, [kind, orderId]);
 
-  const addLine = () => setLines((previous) => [...previous, { item_id: "", account_id: "", quantity: "1", rate: "0", discount_percent: "0", tax_code_id: "", tds_tax_id: "" }]);
+  const addLine = () => setLines((previous) => [...previous, { item_id: "", account_id: "", quantity: "1", rate: "0", discount_percent: "0", tax_code_id: "", gst_rate_percent: "18" }]);
   const updateLine = (index: number, key: string, val: string) => setLines((previous) => previous.map((line, at) => at === index ? { ...line, [key]: val } : line));
-  const removeLine = (index: number) => setLines((previous) => previous.length === 1 ? previous : previous.filter((_line, at) => at !== index));
-  const lineTotal = lines.reduce((sum, line) => sum + (Number(line.quantity) || 0) * (Number(line.rate) || 0) * (1 - (Number(line.discount_percent) || 0) / 100), 0);
+  const removeLine = (index: number) => setLines((previous) => previous.filter((_line, at) => at !== index));
+  const lineTotal = lines.reduce((sum, line) => sum + (Number(line.quantity) || 0) * (Number(line.rate) || 0) * (1 - (fields.discount_scope === "ITEM" ? Number(line.discount_percent) || 0 : 0) / 100), 0);
   const cleanLines = () => lines.map((line) => ({
     item_id: Number(line.item_id),
     account_id: Number(line.account_id || purchaseAccount?.id || inventoryAccount?.id),
     quantity: Number(line.quantity),
     rate: Number(line.rate),
-    discount_percent: Number(line.discount_percent || 0),
-    tax_code_id: fields.tax_level === "ITEM" ? optionalNumber(line.tax_code_id) : null,
-    tds_tax_id: optionalNumber(line.tds_tax_id),
+    discount_percent: fields.discount_scope === "ITEM" ? Number(line.discount_percent || 0) : 0,
+    tax_code_id: fields.tax_level === "ITEM" && kind !== "order" ? optionalNumber(line.tax_code_id) : null,
+    ...(kind === "order" ? { gst_rate_percent: Number(line.gst_rate_percent) } : {}),
   }));
   const ensureLines = () => {
+    if (lines.length === 0) throw new Error("Add at least one line item.");
     if (lines.some((line) => !line.item_id || !line.quantity || Number(line.quantity) <= 0 || !line.rate || Number(line.rate) < 0)) {
       throw new Error("Choose an item and enter a positive quantity and a valid rate for every line.");
     }
@@ -613,41 +914,44 @@ function WorkspaceForm({ kind, data, shopId, busy, initialBill, onRefresh, onSub
 
   if (kind.startsWith("master-")) {
     const master = kind.slice("master-".length);
-    const paths: Record<string, string> = { category: "categories", brand: "brands", manufacturer: "manufacturers", unit: "units", account: "accounts", tax: "tax-codes" };
-    const createMaster = () => {
-      if (master === "unit") return api(`${base}/masters/units`, json("POST", { name: fields.name, abbreviation: fields.abbreviation }));
-      if (master === "account") return api(`${base}/masters/accounts`, json("POST", { code: fields.code, name: fields.name, account_type: fields.account_type, description: optional(fields.notes) }));
-      if (master === "tax") return api(`${base}/masters/tax-codes`, json("POST", { code: fields.code, name: fields.name, tax_type: fields.tax_type, rate_percent: Number(fields.rate_percent), account_id: optionalNumber(fields.account_id), is_active: true }));
-      return api(`${base}/masters/${paths[master]}`, json("POST", { name: fields.name }));
+    const paths: Record<string, string> = { category: "categories", brand: "brands", manufacturer: "manufacturers", unit: "units", account: "accounts", tax: "tax-codes", "shipment-preference": "shipment-preferences" };
+    const masterPayload = () => {
+      if (master === "unit") return { name: fields.name, abbreviation: fields.abbreviation };
+      if (master === "account") return { code: fields.code, name: fields.name, account_type: fields.account_type, description: optional(fields.notes) };
+      if (master === "tax") return { code: fields.code, name: fields.name, tax_type: "GST", rate_percent: Number(fields.rate_percent), account_id: optionalNumber(fields.account_id), is_active: fields.is_active === "true" };
+      return { name: fields.name };
     };
-    return <form className="form-body" onSubmit={(event) => submitForm(event, createMaster, `${masterLabel(master)} added`)}>
+    const masterPath = `${base}/masters/${paths[master]}${initialMaster ? `/${initialMaster.row.id}` : ""}`;
+    const submitMaster = () => api(masterPath, json(initialMaster ? "PUT" : "POST", masterPayload()));
+    return <form className="form-body" onSubmit={(event) => submitForm(event, submitMaster, `${masterLabel(master)} ${initialMaster ? "updated" : "added"}`)}>
       <div className="form-grid"><Field label="Name" required><input required value={fields.name} onChange={(event) => set("name", event.target.value)} placeholder={`${masterLabel(master)} name`} /></Field>
         {master === "unit" && <Field label="Abbreviation" required><input required value={fields.abbreviation} onChange={(event) => set("abbreviation", event.target.value)} placeholder="e.g. kg" /></Field>}
         {master === "account" && <><Field label="Account code" required><input required value={fields.code} onChange={(event) => set("code", event.target.value)} /></Field><Field label="Account type" required><select value={fields.account_type} onChange={(event) => set("account_type", event.target.value)}><option value="ASSET">Asset</option><option value="LIABILITY">Liability</option><option value="EQUITY">Equity</option><option value="INCOME">Income</option><option value="EXPENSE">Expense</option></select></Field><Field label="Description"><input value={fields.notes} onChange={(event) => set("notes", event.target.value)} /></Field></>}
-        {master === "tax" && <><Field label="Tax code" required><input required value={fields.code} onChange={(event) => set("code", event.target.value)} placeholder="e.g. GST-5" /></Field><Field label="Tax type" required><select value={fields.tax_type} onChange={(event) => set("tax_type", event.target.value)}><option value="GST">GST</option><option value="TDS">TDS</option><option value="TCS">TCS</option></select></Field><Field label="Rate (%)" required><input required type="number" min="0" max="100" step="0.0001" value={fields.rate_percent} onChange={(event) => set("rate_percent", event.target.value)} /></Field><Field label="Posting account"><select value={fields.account_id} onChange={(event) => set("account_id", event.target.value)}><option value="">Default system account</option>{data.accounts.map((account) => <option key={account.id} value={account.id}>{value(account, "name")}</option>)}</select></Field></>}
-      </div><FormFooter busy={busy} submit={`Add ${masterLabel(master).toLowerCase()}`} />
+        {master === "tax" && <><Field label="GST code" required><input required value={fields.code} onChange={(event) => set("code", event.target.value)} placeholder="e.g. GST-5" /></Field><Field label="Rate (%)" required><input required type="number" min="0" max="100" step="0.0001" value={fields.rate_percent} onChange={(event) => set("rate_percent", event.target.value)} /></Field><Field label="Posting account"><select value={fields.account_id} onChange={(event) => set("account_id", event.target.value)}><option value="">Default GST account</option>{data.accounts.filter((account) => account.account_type === "ASSET").map((account) => <option key={account.id} value={account.id}>{value(account, "name")}</option>)}</select></Field><Field label="Status"><select value={fields.is_active} onChange={(event) => set("is_active", event.target.value)}><option value="true">Active</option><option value="false">Inactive</option></select></Field></>}
+      </div><FormFooter busy={busy} submit={initialMaster ? "Save changes" : `Add ${masterLabel(master).toLowerCase()}`} />
     </form>;
   }
 
-  if (kind === "vendor") return <form className="form-body" onSubmit={(event) => submitForm(event, () => api(`${base}/masters/vendors`, json("POST", {
+  if (kind === "vendor") return <form className="form-body" onSubmit={(event) => submitForm(event, () => api(`${base}/masters/vendors${initialMaster ? `/${initialMaster.row.id}` : ""}`, json(initialMaster ? "PUT" : "POST", {
     name: fields.name, email: optional(fields.email), phone: optional(fields.phone), tax_registration_id: optional(fields.tax_registration_id),
     payment_terms: fields.payment_terms, notes: optional(fields.notes),
-  })), "Vendor added")}>
-    <div className="form-grid"><Field label="Vendor / supplier name" required><input required value={fields.name} onChange={(event) => set("name", event.target.value)} placeholder="Business or person" /></Field><Field label="GSTIN"><input value={fields.tax_registration_id} onChange={(event) => set("tax_registration_id", event.target.value)} placeholder="Optional" /></Field><Field label="Email"><input type="email" value={fields.email} onChange={(event) => set("email", event.target.value)} placeholder="accounts@supplier.in" /></Field><Field label="Phone"><input value={fields.phone} onChange={(event) => set("phone", event.target.value)} placeholder="+91" /></Field><Field label="Payment terms"><PaymentTermsSelect value={fields.payment_terms} onChange={(val) => set("payment_terms", val)} /></Field><Field label="Internal notes" wide><textarea value={fields.notes} onChange={(event) => set("notes", event.target.value)} placeholder="Optional details for your team" /></Field></div><FormFooter busy={busy} submit="Add vendor" />
+  })), `Vendor ${initialMaster ? "updated" : "added"}`)}>
+    <div className="form-grid"><Field label="Vendor / supplier name" required><input required value={fields.name} onChange={(event) => set("name", event.target.value)} placeholder="Business or person" /></Field><Field label="GSTIN"><input value={fields.tax_registration_id} onChange={(event) => set("tax_registration_id", event.target.value)} placeholder="Optional" /></Field><Field label="Email"><input type="email" value={fields.email} onChange={(event) => set("email", event.target.value)} placeholder="accounts@supplier.in" /></Field><Field label="Phone"><input value={fields.phone} onChange={(event) => set("phone", event.target.value)} placeholder="+91" /></Field><Field label="Payment terms"><PaymentTermsSelect value={fields.payment_terms} onChange={(val) => set("payment_terms", val)} /></Field><Field label="Internal notes" wide><textarea value={fields.notes} onChange={(event) => set("notes", event.target.value)} placeholder="Optional details for your team" /></Field></div><FormFooter busy={busy} submit={initialMaster ? "Save changes" : "Add vendor"} />
   </form>;
 
-  if (kind === "address") return <form className="form-body" onSubmit={(event) => submitForm(event, () => api(`${base}/addresses`, json("POST", {
+  if (kind === "address") return <form className="form-body" onSubmit={(event) => submitForm(event, () => api(`${base}/addresses${initialMaster?.kind === "address" ? `/${initialMaster.row.id}` : ""}`, json(initialMaster?.kind === "address" ? "PUT" : "POST", {
     label: fields.label, owner_type: "SHOP", owner_id: shopId, line1: fields.line1, line2: optional(fields.line2),
-    city: fields.city, state: fields.state, postal_code: fields.postal_code, country: "IN", is_default: !defaultAddress,
-  })), "Delivery address added")}>
+    city: fields.city, state: fields.state, postal_code: fields.postal_code, country: "IN", is_default: initialMaster?.kind === "address" ? Boolean(initialMaster.row.is_default) : !defaultAddress,
+  })), initialMaster?.kind === "address" ? "Delivery address updated" : "Delivery address added")}>
     <div className="form-grid"><Field label="Address label" required><input required value={fields.label} onChange={(event) => set("label", event.target.value)} placeholder="Main shop / warehouse" /></Field><Field label="Address line 1" required><input required value={fields.line1} onChange={(event) => set("line1", event.target.value)} /></Field><Field label="Address line 2"><input value={fields.line2} onChange={(event) => set("line2", event.target.value)} /></Field><Field label="City" required><input required value={fields.city} onChange={(event) => set("city", event.target.value)} /></Field><Field label="State" required><input required value={fields.state} onChange={(event) => set("state", event.target.value)} /></Field><Field label="PIN code" required><input required value={fields.postal_code} onChange={(event) => set("postal_code", event.target.value)} /></Field></div>
-    {!defaultAddress && <div className="form-note"><Icon name="spark" size={15} /> This will be set as your default shop address.</div>}<FormFooter busy={busy} submit="Save address" />
+    {!defaultAddress && !initialMaster && <div className="form-note"><Icon name="spark" size={15} /> This will be set as your default shop address.</div>}<FormFooter busy={busy} submit={initialMaster?.kind === "address" ? "Save changes" : "Save address"} />
   </form>;
 
   if (kind === "item") return <>
     <form className="form-body" onSubmit={(event) => submitForm(event, async () => {
     if (!fields.unit_id) throw new Error("Select a unit or create one before continuing.");
-    if (fields.sales_info_enabled === "true" && (!fields.selling_price || !fields.sales_account_id)) throw new Error("Sales information requires a selling price and sales account.");
+    const salesAccountId = fields.sales_account_id || String(accountByKey(data.accounts, "SALES")?.id ?? "");
+    if (fields.sales_info_enabled === "true" && (!fields.selling_price || !salesAccountId)) throw new Error("Sales information requires a selling price and sales account.");
     const files = [itemImages.front, itemImages.rear, ...itemImages.other].filter((file): file is File => file !== null);
     if (files.length > 15) throw new Error("Choose no more than 15 images in total.");
     if (files.some((file) => file.size > 5 * 1024 * 1024)) throw new Error("Each image must be 5 MB or smaller.");
@@ -655,13 +959,14 @@ function WorkspaceForm({ kind, data, shopId, busy, initialBill, onRefresh, onSub
       name: fields.name, category_id: optionalNumber(fields.category_id),
       brand_id: optionalNumber(fields.brand_id),
       manufacturer_id: optionalNumber(fields.manufacturer_id),
+      gst_rate_percent: Number(fields.gst_rate_percent),
       length_cm: optionalDecimal(fields.length_cm), width_cm: optionalDecimal(fields.width_cm),
       height_cm: optionalDecimal(fields.height_cm), weight_kg: optionalDecimal(fields.weight_kg),
       item_type: fields.item_type, unit_id: optionalNumber(fields.unit_id),
       sku: optional(fields.sku), identifiers: fields.identifiers.split(",").map((identifier) => identifier.trim()).filter(Boolean),
       description: optional(fields.description), sales_info_enabled: fields.sales_info_enabled === "true",
       selling_price: fields.sales_info_enabled === "true" ? Number(fields.selling_price) : null,
-      sales_account_id: fields.sales_info_enabled === "true" ? Number(fields.sales_account_id) : null,
+      sales_account_id: fields.sales_info_enabled === "true" ? Number(salesAccountId) : null,
       sales_description: optional(fields.sales_description),
       purchase_info_enabled: fields.cost_price !== "", cost_price: fields.cost_price === "" ? null : Number(fields.cost_price),
       purchase_account_id: fields.cost_price === "" ? null : Number(fields.purchase_account_id || purchaseAccount?.id),
@@ -669,22 +974,25 @@ function WorkspaceForm({ kind, data, shopId, busy, initialBill, onRefresh, onSub
       preferred_vendor_id: optionalNumber(fields.preferred_vendor_id), is_returnable: fields.is_returnable === "true",
     };
     if (payload.purchase_info_enabled && !payload.purchase_account_id) throw new Error("A purchase expense account is required.");
-    const item = await api<Row>(`${base}/items`, json("POST", payload));
+    const item = await api<Row>(`${base}/items${initialItem ? `/${initialItem.id}` : ""}`, json(initialItem ? "PUT" : "POST", payload));
     const upload = async (role: string, file: File) => {
       const body = new FormData();
       body.append("file", file);
       await api(`${base}/items/${item.id}/images?role=${role}`, { method: "POST", body });
     };
-    if (itemImages.front) await upload("front", itemImages.front);
-    if (itemImages.rear) await upload("rear", itemImages.rear);
-    for (const file of itemImages.other) await upload("other", file);
-  }, "Item added")}>
+    if (!initialItem) {
+      if (itemImages.front) await upload("front", itemImages.front);
+      if (itemImages.rear) await upload("rear", itemImages.rear);
+      for (const file of itemImages.other) await upload("other", file);
+    }
+  }, initialItem ? "Item updated" : "Item added") }>
     <div className="form-grid">
       <Field label="Item name" required><input required value={fields.name} onChange={(event) => set("name", event.target.value)} placeholder="e.g. Basmati rice 5 kg" /></Field>
       <Field label="SKU"><input value={fields.sku} onChange={(event) => set("sku", event.target.value)} placeholder="Optional unique code" /></Field>
       <InlineMasterPicker label="Category" value={fields.category_id} onChange={(val) => set("category_id", val)} options={data.categories.map((row) => ({ id: row.id, label: value(row, "name") }))} placeholder="Choose category" onCreate={() => { setInlineMaster("category"); setInlineMasterName(""); setInlineMasterError(""); }} />
       <InlineMasterPicker label="Brand" value={fields.brand_id} onChange={(val) => set("brand_id", val)} options={data.brands.map((row) => ({ id: row.id, label: value(row, "name") }))} placeholder="Choose brand" onCreate={() => { setInlineMaster("brand"); setInlineMasterName(""); setInlineMasterError(""); }} />
       <InlineMasterPicker label="Manufacturer" value={fields.manufacturer_id} onChange={(val) => set("manufacturer_id", val)} options={data.manufacturers.map((row) => ({ id: row.id, label: value(row, "name") }))} placeholder="Choose manufacturer" onCreate={() => { setInlineMaster("manufacturer"); setInlineMasterName(""); setInlineMasterError(""); }} />
+      <Field label="GST (%)" required><input required type="number" min="0" max="100" step="0.0001" value={fields.gst_rate_percent} onChange={(event) => set("gst_rate_percent", event.target.value)} /></Field>
       <Field label="Item type"><select value={fields.item_type} onChange={(event) => set("item_type", event.target.value)}><option value="SINGLE_ITEM">Single item</option><option value="CONTAINS_VARIANTS">Contains variants</option></select></Field>
       <InlineMasterPicker label="Unit" required value={fields.unit_id} onChange={(val) => set("unit_id", val)} options={data.units.map((row) => ({ id: row.id, label: `${value(row, "name")} (${value(row, "abbreviation")})` }))} placeholder="Choose unit" onCreate={() => { setInlineMaster("unit"); setInlineMasterName(""); setInlineMasterAbbreviation(""); setInlineMasterError(""); }} />
       <Field label="Length (cm)"><input type="number" min="0" step="0.001" value={fields.length_cm} onChange={(event) => set("length_cm", event.target.value)} /></Field>
@@ -705,8 +1013,8 @@ function WorkspaceForm({ kind, data, shopId, busy, initialBill, onRefresh, onSub
       <Field label="Purchase description" wide><input value={fields.purchase_description} onChange={(event) => set("purchase_description", event.target.value)} /></Field>
       <Field label="Description" wide><textarea value={fields.description} onChange={(event) => set("description", event.target.value)} placeholder="Optional item details" /></Field>
     </div>
-    <div className="image-upload-grid"><Field label="Front image"><input type="file" accept="image/png,image/jpeg,image/webp" onChange={(event) => { setImageError(""); setItemImages((current) => ({ ...current, front: event.target.files?.[0] ?? null })); }} /></Field><Field label="Rear image"><input type="file" accept="image/png,image/jpeg,image/webp" onChange={(event) => { setImageError(""); setItemImages((current) => ({ ...current, rear: event.target.files?.[0] ?? null })); }} /></Field><Field label="Other images"><input type="file" accept="image/png,image/jpeg,image/webp" multiple onChange={(event) => { const selected = Array.from(event.target.files ?? []); setImageError(selected.length + Number(Boolean(itemImages.front)) + Number(Boolean(itemImages.rear)) > 15 ? "The item cannot have more than 15 images total." : ""); setItemImages((current) => ({ ...current, other: selected })); }} /></Field></div>{imageError && <p className="inline-form-error">{imageError}</p>}
-    <div className="form-note"><Icon name="box" size={15} /> Goods item · Stock is tracked from posted purchase receipts. Images must be PNG, JPEG, or WebP, up to 5 MB each.</div><FormFooter busy={busy} submit="Add item" />
+    {!initialItem && <div className="image-upload-grid"><Field label="Front image"><input type="file" accept="image/png,image/jpeg,image/webp" onChange={(event) => { setImageError(""); setItemImages((current) => ({ ...current, front: event.target.files?.[0] ?? null })); }} /></Field><Field label="Rear image"><input type="file" accept="image/png,image/jpeg,image/webp" onChange={(event) => { setImageError(""); setItemImages((current) => ({ ...current, rear: event.target.files?.[0] ?? null })); }} /></Field><Field label="Other images"><input type="file" accept="image/png,image/jpeg,image/webp" multiple onChange={(event) => { const selected = Array.from(event.target.files ?? []); setImageError(selected.length + Number(Boolean(itemImages.front)) + Number(Boolean(itemImages.rear)) > 15 ? "The item cannot have more than 15 images total." : ""); setItemImages((current) => ({ ...current, other: selected })); }} /></Field></div>}{imageError && <p className="inline-form-error">{imageError}</p>}
+    <div className="form-note"><Icon name="box" size={15} /> Goods item · Stock is tracked from posted purchase receipts. {initialItem ? "Images are unchanged when editing item details." : "Images must be PNG, JPEG, or WebP, up to 5 MB each."}</div><FormFooter busy={busy} submit={initialItem ? "Save changes" : "Add item"} />
     </form>
     {inlineMaster && <Modal title={`Create ${masterLabel(inlineMaster)}`} subtitle="Create it here and it will be selected for this item." onClose={() => setInlineMaster(null)}>
       <form className="form-body" onSubmit={(event) => void createInlineMaster(event)}>
@@ -722,25 +1030,34 @@ function WorkspaceForm({ kind, data, shopId, busy, initialBill, onRefresh, onSub
 
   if (kind === "order") return <form className="form-body form-body-wide" onSubmit={(event) => submitForm(event, async () => {
     ensureLines();
-    if (fields.discount_scope !== "ITEM" && lines.some((line) => Number(line.discount_percent) > 0)) throw new Error("Choose per-line discount scope to use line discounts.");
     const payload = {
       vendor_id: Number(vendorId), delivery_address_id: Number(addressId),
       reference_number: optional(fields.reference_number), order_date: fields.order_date,
       delivery_date: optional(fields.delivery_date), payment_terms: fields.payment_terms,
-      tax_level: fields.tax_level, transaction_tax_id: fields.tax_level === "TRANSACTION" ? optionalNumber(fields.transaction_tax_id) : null,
-      tcs_tax_id: optionalNumber(fields.tcs_tax_id), discount_scope: fields.discount_scope,
-      order_discount: Number(fields.order_discount || 0), adjustment: Number(fields.adjustment || 0), notes: optional(fields.notes),
+      tax_level: fields.tax_level, transaction_tax_id: null,
+      transaction_gst_percent: fields.tax_level === "TRANSACTION" ? Number(fields.transaction_gst_percent) : null,
+      shipment_preference_id: optionalNumber(fields.shipment_preference_id), discount_scope: fields.discount_scope,
+      order_discount: 0, order_discount_percent: fields.discount_scope === "ORDER" ? Number(fields.order_discount || 0) : null, adjustment: Number(fields.adjustment || 0), notes: optional(fields.notes),
+      terms_and_conditions: optional(fields.terms_and_conditions),
+      pdf_template_id: initialDocument?.kind === "order" ? initialDocument.row.pdf_template_id ?? null : null,
+      custom_fields: initialDocument?.kind === "order" ? initialDocument.row.custom_fields ?? {} : {},
       lines: cleanLines(), client_total: null,
     };
-    await api(`${base}/purchase-orders`, json("POST", payload));
-  }, "Purchase order created")}>
-    <div className="form-grid"><Field label="Vendor" required><VendorSelect value={vendorId} vendors={data.vendors} onChange={(id) => setVendorId(id)} /></Field><Field label="Deliver to" required><AddressSelect value={addressId} addresses={vendorAddresses} onChange={setAddressId} /></Field><Field label="Order date" required><input type="date" required value={fields.order_date} onChange={(event) => set("order_date", event.target.value)} /></Field><Field label="Expected delivery"><input type="date" min={fields.order_date} value={fields.delivery_date} onChange={(event) => set("delivery_date", event.target.value)} /></Field><Field label="Reference number"><input value={fields.reference_number} onChange={(event) => set("reference_number", event.target.value)} placeholder="Optional" /></Field><Field label="Payment terms"><PaymentTermsSelect value={fields.payment_terms} onChange={(val) => set("payment_terms", val)} /></Field><Field label="Tax calculation"><select value={fields.tax_level} onChange={(event) => set("tax_level", event.target.value)}><option value="TRANSACTION">Transaction level</option><option value="ITEM">Item level</option></select></Field><Field label="Discount scope"><select value={fields.discount_scope} onChange={(event) => set("discount_scope", event.target.value)}><option value="NONE">No discount</option><option value="ITEM">Per line</option><option value="ORDER">Whole order</option></select></Field>{fields.discount_scope === "ORDER" && <Field label="Order discount (INR)"><input type="number" min="0" step="0.01" value={fields.order_discount} onChange={(event) => set("order_discount", event.target.value)} /></Field>}<Field label="Adjustment (+/-)"><input type="number" step="0.01" value={fields.adjustment} onChange={(event) => set("adjustment", event.target.value)} /></Field></div>
-    {fields.tax_level === "TRANSACTION" && <div className="form-grid"><Field label="Transaction GST"><TaxCodeSelect value={fields.transaction_tax_id} onChange={(val) => set("transaction_tax_id", val)} taxCodes={data.taxCodes} taxType="GST" /></Field><Field label="TCS"><TaxCodeSelect value={fields.tcs_tax_id} onChange={(val) => set("tcs_tax_id", val)} taxCodes={data.taxCodes} taxType="TCS" /></Field></div>}
-    {fields.tax_level === "ITEM" && <div className="form-grid"><Field label="TCS"><TaxCodeSelect value={fields.tcs_tax_id} onChange={(val) => set("tcs_tax_id", val)} taxCodes={data.taxCodes} taxType="TCS" /></Field></div>}
-    <LineEditor lines={lines} items={data.items} accounts={data.accounts} taxCodes={data.taxCodes} taxLevel={fields.tax_level} purchaseAccount={purchaseAccount} inventoryAccount={inventoryAccount} updateLine={updateLine} removeLine={removeLine} addLine={addLine} />
-    <TotalsPreview subtotal={lineTotal} adjustment={Number(fields.adjustment || 0)} />
+    const editing = initialDocument?.kind === "order";
+    await api(`${base}/purchase-orders${editing ? `/${initialDocument.row.id}` : ""}`, json(editing ? "PUT" : "POST", payload));
+  }, initialDocument?.kind === "order" ? "Purchase order updated" : "Purchase order created")}>
+    <div className="form-grid"><Field label="Vendor" required><VendorSelect value={vendorId} vendors={data.vendors} onChange={(id) => setVendorId(id)} /></Field><Field label="Deliver to" required><AddressSelect value={addressId} addresses={vendorAddresses} onChange={setAddressId} /></Field><Field label="Order date" required><input type="date" required value={fields.order_date} onChange={(event) => set("order_date", event.target.value)} /></Field><Field label="Expected delivery"><input type="date" min={fields.order_date} value={fields.delivery_date} onChange={(event) => set("delivery_date", event.target.value)} /></Field><Field label="Reference number"><input value={fields.reference_number} onChange={(event) => set("reference_number", event.target.value)} placeholder="Optional" /></Field><Field label="Payment terms"><PaymentTermsSelect value={fields.payment_terms} onChange={(val) => set("payment_terms", val)} /></Field><Field label="Shipment preference"><select value={fields.shipment_preference_id} onChange={(event) => set("shipment_preference_id", event.target.value)}><option value="">No preference</option>{data.shipmentPreferences.map((preference) => <option key={preference.id} value={preference.id}>{value(preference, "name")}</option>)}</select></Field></div>
+    <LineEditor lines={lines} items={data.items} accounts={data.accounts} taxCodes={data.taxCodes} taxLevel={fields.tax_level} purchaseAccount={purchaseAccount} inventoryAccount={inventoryAccount} updateLine={updateLine} removeLine={removeLine} addLine={addLine} editableGst showDiscount={fields.discount_scope === "ITEM"} settings={<div className="form-grid line-settings">
+      <Field label="Tax calculation"><select value={fields.tax_level} onChange={(event) => set("tax_level", event.target.value)}><option value="ITEM">Item level</option><option value="TRANSACTION">Transaction level</option></select></Field>
+      <Field label="Discount scope"><select value={fields.discount_scope} onChange={(event) => set("discount_scope", event.target.value)}><option value="ORDER">Whole order</option><option value="ITEM">Per line</option></select></Field>
+      {fields.discount_scope === "ORDER" && <Field label="Order discount (%)"><input type="number" min="0" max="100" step="0.01" value={fields.order_discount} onChange={(event) => set("order_discount", event.target.value)} /></Field>}
+      {fields.tax_level === "TRANSACTION" && <Field label="Transaction GST (%)"><input required type="number" min="0" max="100" step="0.01" value={fields.transaction_gst_percent} onChange={(event) => set("transaction_gst_percent", event.target.value)} /></Field>}
+      <Field label="Adjustment (+/-)"><input type="number" step="0.01" value={fields.adjustment} onChange={(event) => set("adjustment", event.target.value)} /></Field>
+    </div>} />
+    <TotalsPreview subtotal={lineTotal} adjustment={Number(fields.adjustment || 0)} discount={fields.discount_scope === "ORDER" ? lineTotal * Number(fields.order_discount || 0) / 100 : 0} />
+    <Field label="Terms and conditions"><textarea value={fields.terms_and_conditions} onChange={(event) => set("terms_and_conditions", event.target.value)} /></Field>
     <Field label="Internal notes"><textarea value={fields.notes} onChange={(event) => set("notes", event.target.value)} placeholder="Optional notes for your team" /></Field>
-    <FormFooter busy={busy} submit="Create draft order" />
+    <FormFooter busy={busy} submit={initialDocument?.kind === "order" ? "Save changes" : "Create draft order"} />
   </form>;
 
   if (kind === "receive") return <form className="form-body" onSubmit={(event) => submitForm(event, async () => {
@@ -750,21 +1067,24 @@ function WorkspaceForm({ kind, data, shopId, busy, initialBill, onRefresh, onSub
       quantity_to_receive: Number(fields[`receive_${line.id}`] ?? 0),
     })).filter((line) => line.quantity_to_receive > 0);
     if (selected.length === 0) throw new Error("Enter a quantity to receive for at least one line.");
-    const receive = await api<Row>(`${base}/purchase-receives`, json("POST", {
+    const receivePayload = {
       purchase_order_id: Number(orderId), received_date: fields.received_date,
       tracking_number: optional(fields.tracking_number), tracking_url: optional(fields.tracking_url),
       internal_notes: optional(fields.notes), lines: selected,
-    }));
-    await api(`${base}/purchase-receives/${receive.id}/receive`, { method: "POST" });
-  }, "Stock receipt posted")}>
+    };
+    if (initialDocument?.kind === "receive") await api(`${base}/purchase-receives/${initialDocument.row.id}`, json("PUT", receivePayload));
+    else {
+      const receive = await api<Row>(`${base}/purchase-receives`, json("POST", receivePayload));
+      await api(`${base}/purchase-receives/${receive.id}/receive`, { method: "POST" });
+    }
+  }, initialDocument?.kind === "receive" ? "Receipt draft updated" : "Stock receipt posted")}>
     <div className="form-grid"><Field label="Purchase order" required wide><select required value={orderId} onChange={(event) => setOrderId(event.target.value)}><option value="">Choose an open purchase order</option>{data.orders.filter((order) => ["SENT", "PARTIALLY_RECEIVED"].includes(activeStatus(order.status))).map((order) => <option key={order.id} value={order.id}>{value(order, "po_number")} · {vendorName(data.vendors, order.vendor_id)}</option>)}</select></Field><Field label="Date received" required><input type="date" required value={fields.received_date} onChange={(event) => set("received_date", event.target.value)} /></Field><Field label="Tracking number"><input value={fields.tracking_number} onChange={(event) => set("tracking_number", event.target.value)} /></Field><Field label="Tracking URL"><input type="url" value={fields.tracking_url} onChange={(event) => set("tracking_url", event.target.value)} placeholder="https://" /></Field></div>
     {orderId && <div className="receive-lines"><div className="line-heading"><strong>Quantities received</strong><span>Enter this delivery only</span></div>{orderLines.map((line) => { const remaining = Math.max(0, Number(line.quantity) - Number(line.received_qty ?? 0)); return <div key={line.id} className="receive-line"><div><strong>{itemName(data.items, line.item_id)}</strong><small>{remaining} remaining of {text(line.quantity)}</small></div><input aria-label={`Quantity received for ${itemName(data.items, line.item_id)}`} type="number" min="0" max={remaining} step="0.0001" value={fields[`receive_${line.id}`] ?? ""} onChange={(event) => set(`receive_${line.id}`, event.target.value)} placeholder="0" /></div>; })}</div>}
-    <div className="form-note"><Icon name="spark" size={15} /> This action posts the receipt immediately and updates on-hand stock.</div><FormFooter busy={busy} submit="Post stock receipt" />
+    <div className="form-note"><Icon name="spark" size={15} /> {initialDocument?.kind === "receive" ? "Save changes to this draft before posting it." : "This action posts the receipt immediately and updates on-hand stock."}</div><FormFooter busy={busy} submit={initialDocument?.kind === "receive" ? "Save changes" : "Post stock receipt"} />
   </form>;
 
   if (kind === "bill") return <form className="form-body form-body-wide" onSubmit={(event) => submitForm(event, async () => {
     ensureLines();
-    if (fields.discount_scope !== "ITEM" && lines.some((line) => Number(line.discount_percent) > 0)) throw new Error("Choose per-line discount scope to use line discounts.");
     const order = data.orders.find((candidate) => Number(candidate.id) === Number(orderId));
     if (!order || !addressId) throw new Error("A purchase order and shop delivery address are required.");
     const creditAmount = Number(fields.initial_credit_amount || 0);
@@ -773,14 +1093,16 @@ function WorkspaceForm({ kind, data, shopId, busy, initialBill, onRefresh, onSub
       if (!selectedCredit) throw new Error("Choose an available vendor credit before applying an amount.");
       if (creditAmount > Number(selectedCredit.credits_remaining)) throw new Error("The requested amount exceeds the selected credit balance.");
     }
-    const bill = await api<Row>(`${base}/bills`, json("POST", {
+    const editing = initialDocument?.kind === "bill";
+    const bill = await api<Row>(`${base}/bills${editing ? `/${initialDocument.row.id}` : ""}`, json(editing ? "PUT" : "POST", {
       vendor_id: Number(order.vendor_id), purchase_order_id: Number(orderId), delivery_address_id: Number(addressId),
       order_number: optional(fields.order_number), bill_date: fields.bill_date, due_date: optional(fields.due_date),
       payment_terms: fields.payment_terms, subject: optional(fields.subject), tax_level: fields.tax_level,
       transaction_tax_id: fields.tax_level === "TRANSACTION" ? optionalNumber(fields.transaction_tax_id) : null,
-      tcs_tax_id: optionalNumber(fields.tcs_tax_id),
-      discount_scope: fields.discount_scope, order_discount: Number(fields.order_discount || 0), adjustment: Number(fields.adjustment || 0),
+      discount_scope: fields.discount_scope, order_discount: fields.discount_scope === "ORDER" ? Number(fields.order_discount || 0) : 0, adjustment: Number(fields.adjustment || 0),
       notes: optional(fields.notes), lines: cleanLines().map(({ discount_percent, ...line }) => ({ ...line, discount_percent })),
+      pdf_template_id: initialDocument?.kind === "bill" ? initialDocument.row.pdf_template_id ?? null : null,
+      custom_fields: initialDocument?.kind === "bill" ? initialDocument.row.custom_fields ?? {} : {},
       client_total: null,
     }));
     if (openBillNow) {
@@ -796,34 +1118,38 @@ function WorkspaceForm({ kind, data, shopId, busy, initialBill, onRefresh, onSub
       }] : [];
       await api(`${base}/bills/${bill.id}/open`, json("POST", { payments, credit_allocations }));
     }
-  }, openBillNow ? "Bill opened" : "Bill draft created")}>
+  }, initialDocument?.kind === "bill" ? "Bill updated" : openBillNow ? "Bill opened" : "Bill draft created")}>
     <div className="form-grid"><Field label="Purchase order" required wide><select required value={orderId} onChange={(event) => { setOrderId(event.target.value); const order = data.orders.find((row) => Number(row.id) === Number(event.target.value)); if (order) setVendorId(String(order.vendor_id)); }}><option value="">Choose a sent or received purchase order</option>{data.orders.filter((order) => ["SENT", "PARTIALLY_RECEIVED", "RECEIVED"].includes(activeStatus(order.status))).map((order) => <option key={order.id} value={order.id}>{value(order, "po_number")} · {vendorName(data.vendors, order.vendor_id)}</option>)}</select></Field><Field label="Bill date" required><input type="date" required value={fields.bill_date} onChange={(event) => set("bill_date", event.target.value)} /></Field><Field label="Due date"><input type="date" min={fields.bill_date} value={fields.due_date} onChange={(event) => set("due_date", event.target.value)} /></Field><Field label="Order / invoice number"><input value={fields.order_number} onChange={(event) => set("order_number", event.target.value)} placeholder="Vendor's invoice reference" /></Field><Field label="Payment terms"><PaymentTermsSelect value={fields.payment_terms} onChange={(val) => set("payment_terms", val)} /></Field><Field label="Subject"><input value={fields.subject} onChange={(event) => set("subject", event.target.value)} maxLength={250} placeholder="Optional subject" /></Field><Field label="Tax calculation"><select value={fields.tax_level} onChange={(event) => set("tax_level", event.target.value)}><option value="TRANSACTION">Transaction level</option><option value="ITEM">Item level</option></select></Field><Field label="Discount scope"><select value={fields.discount_scope} onChange={(event) => set("discount_scope", event.target.value)}><option value="NONE">No discount</option><option value="ITEM">Per line</option><option value="ORDER">Whole bill</option></select></Field>{fields.discount_scope === "ORDER" && <Field label="Order discount (INR)"><input type="number" min="0" step="0.01" value={fields.order_discount} onChange={(event) => set("order_discount", event.target.value)} /></Field>}<Field label="Adjustment (+/-)"><input type="number" step="0.01" value={fields.adjustment} onChange={(event) => set("adjustment", event.target.value)} /></Field></div>
-    {fields.tax_level === "TRANSACTION" && <div className="form-grid"><Field label="Transaction GST"><TaxCodeSelect value={fields.transaction_tax_id} onChange={(val) => set("transaction_tax_id", val)} taxCodes={data.taxCodes} taxType="GST" /></Field><Field label="TCS"><TaxCodeSelect value={fields.tcs_tax_id} onChange={(val) => set("tcs_tax_id", val)} taxCodes={data.taxCodes} taxType="TCS" /></Field></div>}
-    {fields.tax_level === "ITEM" && <div className="form-grid"><Field label="TCS"><TaxCodeSelect value={fields.tcs_tax_id} onChange={(val) => set("tcs_tax_id", val)} taxCodes={data.taxCodes} taxType="TCS" /></Field></div>}
+    {fields.tax_level === "TRANSACTION" && <div className="form-grid"><Field label="Transaction GST"><TaxCodeSelect value={fields.transaction_tax_id} onChange={(val) => set("transaction_tax_id", val)} taxCodes={data.taxCodes} taxType="GST" /></Field></div>}
     {orderId && <div className="form-note"><Icon name="spark" size={15} /> Lines are prefilled from the purchase order; adjust quantity and rate to match this invoice.</div>}
-    <LineEditor lines={lines} items={data.items} accounts={data.accounts} taxCodes={data.taxCodes} taxLevel={fields.tax_level} purchaseAccount={purchaseAccount} inventoryAccount={inventoryAccount} updateLine={updateLine} removeLine={removeLine} addLine={addLine} />
+    <LineEditor lines={lines} items={data.items} accounts={data.accounts} taxCodes={data.taxCodes} taxLevel={fields.tax_level} purchaseAccount={purchaseAccount} inventoryAccount={inventoryAccount} updateLine={updateLine} removeLine={removeLine} addLine={addLine} showDiscount={fields.discount_scope === "ITEM"} />
     {!orderId && <div className="form-note">Choose a purchase order to load its lines before creating this bill.</div>}
-    <TotalsPreview subtotal={lineTotal} adjustment={Number(fields.adjustment || 0)} />
+    <TotalsPreview subtotal={lineTotal} adjustment={Number(fields.adjustment || 0)} discount={fields.discount_scope === "ORDER" ? Number(fields.order_discount || 0) : 0} />
     <Field label="Internal notes"><textarea value={fields.notes} onChange={(event) => set("notes", event.target.value)} /></Field>
     <div className="settlement-box"><label className="toggle-row"><input type="checkbox" checked={openBillNow} onChange={(event) => setOpenBillNow(event.target.checked)} /><span><strong>Open bill now</strong><small>Post payable entries and optionally settle part of the balance.</small></span></label>
       {openBillNow && <div className="form-grid settlement-fields"><Field label="Direct payment (INR)"><input type="number" min="0" step="0.01" value={fields.initial_payment} onChange={(event) => set("initial_payment", event.target.value)} placeholder="0.00" /></Field><Field label="Payment method"><select value={fields.payment_mode} onChange={(event) => set("payment_mode", event.target.value)}><option>BANK_TRANSFER</option><option>CASH</option><option>UPI</option><option>CHEQUE</option><option>CARD</option><option>OTHER</option></select></Field><Field label="Paid through account"><select value={fields.paid_through_account_id || String(bankAccount?.id ?? cashAccount?.id ?? "")} onChange={(event) => set("paid_through_account_id", event.target.value)}><option value="">Default bank account</option>{data.accounts.filter((account) => account.account_type === "ASSET").map((account) => <option key={account.id} value={account.id}>{value(account, "name")}</option>)}</select></Field><Field label="Vendor credit"><select value={fields.initial_credit_id} onChange={(event) => set("initial_credit_id", event.target.value)}><option value="">No vendor credit</option>{eligibleCredits.map((credit) => <option key={credit.id} value={credit.id}>{value(credit, "credit_note_number")} · {money(credit.credits_remaining)} available</option>)}</select></Field>{fields.initial_credit_id && <Field label="Credit to apply (INR)"><input type="number" min="0" step="0.01" max={numericValue(eligibleCredits.find((credit) => Number(credit.id) === Number(fields.initial_credit_id)), "credits_remaining")} value={fields.initial_credit_amount} onChange={(event) => set("initial_credit_amount", event.target.value)} placeholder="0.00" /></Field>}</div>}
     </div>
-    <FormFooter busy={busy} submit={openBillNow ? "Create & open bill" : "Create bill draft"} />
+    <FormFooter busy={busy} submit={initialDocument?.kind === "bill" ? "Save changes" : openBillNow ? "Create & open bill" : "Create bill draft"} />
   </form>;
 
   if (kind === "payment") return <form className="form-body" onSubmit={(event) => submitForm(event, async () => {
     const bill = data.bills.find((row) => Number(row.id) === Number(billId));
     if (!bill) throw new Error("Choose an open bill.");
-    const payment = await api<Row>(`${base}/payments-made`, json("POST", {
+    const paymentPayload = {
       vendor_id: Number(bill.vendor_id), bill_id: Number(bill.id), payment_amount: Number(fields.amount),
       payment_date: fields.received_date || today(), payment_mode: fields.payment_mode,
       paid_through_account_id: Number(fields.paid_through_account_id || bankAccount?.id || cashAccount?.id),
       reference_number: optional(fields.reference_number), internal_notes: optional(fields.notes),
-    }));
-    await api(`${base}/payments-made/${payment.id}/paid`, { method: "POST" });
-  }, "Payment posted")}>
+      custom_fields: initialDocument?.kind === "payment" ? initialDocument.row.custom_fields ?? {} : {},
+    };
+    if (initialDocument?.kind === "payment") await api(`${base}/payments-made/${initialDocument.row.id}`, json("PUT", paymentPayload));
+    else {
+      const payment = await api<Row>(`${base}/payments-made`, json("POST", paymentPayload));
+      await api(`${base}/payments-made/${payment.id}/paid`, { method: "POST" });
+    }
+  }, initialDocument?.kind === "payment" ? "Payment draft updated" : "Payment posted")}>
     <div className="form-grid"><Field label="Bill" required wide><select required value={billId} onChange={(event) => setBillId(event.target.value)}><option value="">Choose a bill with a balance</option>{data.bills.filter((bill) => ["OPEN", "PARTIALLY_PAID"].includes(activeStatus(bill.status)) && Number(bill.balance_due) > 0).map((bill) => <option key={bill.id} value={bill.id}>{value(bill, "bill_number")} · {vendorName(data.vendors, bill.vendor_id)} · {money(bill.balance_due)} due</option>)}</select></Field>{selectedBill && <div className="balance-callout"><span>REMAINING BALANCE</span><strong>{money(selectedBill.balance_due)}</strong></div>}<Field label="Payment amount (INR)" required><input required type="number" min="0.01" max={selectedBill?.balance_due ? Number(selectedBill.balance_due) : undefined} step="0.01" value={fields.amount} onChange={(event) => set("amount", event.target.value)} placeholder="0.00" /></Field><Field label="Payment date" required><input required type="date" value={fields.received_date} onChange={(event) => set("received_date", event.target.value)} /></Field><Field label="Payment method" required><select value={fields.payment_mode} onChange={(event) => set("payment_mode", event.target.value)}><option>BANK_TRANSFER</option><option>CASH</option><option>UPI</option><option>CHEQUE</option><option>CARD</option><option>OTHER</option></select></Field><Field label="Paid through account" required><select required value={fields.paid_through_account_id || String(bankAccount?.id ?? cashAccount?.id ?? "")} onChange={(event) => set("paid_through_account_id", event.target.value)}><option value="">Choose account</option>{data.accounts.filter((account) => account.account_type === "ASSET").map((account) => <option key={account.id} value={account.id}>{value(account, "name")} · {value(account, "code")}</option>)}</select></Field><Field label="Reference number"><input value={fields.reference_number} onChange={(event) => set("reference_number", event.target.value)} placeholder="Transaction / cheque reference" /></Field><Field label="Internal notes" wide><textarea value={fields.notes} onChange={(event) => set("notes", event.target.value)} /></Field></div>
-    <div className="form-note"><Icon name="credit" size={15} /> The payment will be posted against the selected bill immediately.</div><FormFooter busy={busy} submit="Record payment" />
+    <div className="form-note"><Icon name="credit" size={15} /> {initialDocument?.kind === "payment" ? "Save changes to this draft before posting it." : "The payment will be posted against the selected bill immediately."}</div><FormFooter busy={busy} submit={initialDocument?.kind === "payment" ? "Save changes" : "Record payment"} />
   </form>;
 
   if (kind === "apply-credit") return <form className="form-body" onSubmit={(event) => submitForm(event, async () => {
@@ -839,47 +1165,64 @@ function WorkspaceForm({ kind, data, shopId, busy, initialBill, onRefresh, onSub
   if (kind === "credit") return <form className="form-body form-body-wide" onSubmit={(event) => submitForm(event, async () => {
     ensureLines();
     if (!vendorId || !addressId) throw new Error("Choose a vendor and add a shop delivery address first.");
-    const credit = await api<Row>(`${base}/vendor-credits`, json("POST", {
+    const creditPayload = {
       vendor_id: Number(vendorId), delivery_address_id: Number(addressId), order_number: optional(fields.order_number),
       credit_date: fields.credit_date, subject: optional(fields.subject), tax_level: fields.tax_level,
       transaction_tax_id: fields.tax_level === "TRANSACTION" ? optionalNumber(fields.transaction_tax_id) : null,
-      tcs_tax_id: optionalNumber(fields.tcs_tax_id), discount_amount: Number(fields.discount_amount || 0),
+      discount_amount: Number(fields.discount_amount || 0),
       adjustment: Number(fields.adjustment || 0), notes: optional(fields.notes),
+      custom_fields: initialDocument?.kind === "credit" ? initialDocument.row.custom_fields ?? {} : {},
       lines: cleanLines().map(({ discount_percent: _discount, ...line }) => line), client_total: null,
-    }));
-    await api(`${base}/vendor-credits/${credit.id}/open`, { method: "POST" });
-  }, "Vendor credit opened")}>
+    };
+    if (initialDocument?.kind === "credit") await api(`${base}/vendor-credits/${initialDocument.row.id}`, json("PUT", creditPayload));
+    else {
+      const credit = await api<Row>(`${base}/vendor-credits`, json("POST", creditPayload));
+      await api(`${base}/vendor-credits/${credit.id}/open`, { method: "POST" });
+    }
+  }, initialDocument?.kind === "credit" ? "Vendor credit draft updated" : "Vendor credit opened")}>
     <div className="form-grid"><Field label="Vendor" required><VendorSelect value={vendorId} vendors={data.vendors} onChange={setVendorId} /></Field><Field label="Credit date" required><input type="date" required value={fields.credit_date} onChange={(event) => set("credit_date", event.target.value)} /></Field><Field label="Order number"><input value={fields.order_number} onChange={(event) => set("order_number", event.target.value)} /></Field><Field label="Subject"><input value={fields.subject} onChange={(event) => set("subject", event.target.value)} maxLength={250} /></Field><Field label="Tax calculation"><select value={fields.tax_level} onChange={(event) => set("tax_level", event.target.value)}><option value="TRANSACTION">Transaction level</option><option value="ITEM">Item level</option></select></Field><Field label="Discount (INR)"><input type="number" min="0" step="0.01" value={fields.discount_amount} onChange={(event) => set("discount_amount", event.target.value)} /></Field><Field label="Adjustment (+/-)"><input type="number" step="0.01" value={fields.adjustment} onChange={(event) => set("adjustment", event.target.value)} /></Field></div>
-    {fields.tax_level === "TRANSACTION" && <div className="form-grid"><Field label="Transaction GST"><TaxCodeSelect value={fields.transaction_tax_id} onChange={(val) => set("transaction_tax_id", val)} taxCodes={data.taxCodes} taxType="GST" /></Field><Field label="TCS"><TaxCodeSelect value={fields.tcs_tax_id} onChange={(val) => set("tcs_tax_id", val)} taxCodes={data.taxCodes} taxType="TCS" /></Field></div>}
-    {fields.tax_level === "ITEM" && <div className="form-grid"><Field label="TCS"><TaxCodeSelect value={fields.tcs_tax_id} onChange={(val) => set("tcs_tax_id", val)} taxCodes={data.taxCodes} taxType="TCS" /></Field></div>}
+    {fields.tax_level === "TRANSACTION" && <div className="form-grid"><Field label="Transaction GST"><TaxCodeSelect value={fields.transaction_tax_id} onChange={(val) => set("transaction_tax_id", val)} taxCodes={data.taxCodes} taxType="GST" /></Field></div>}
     <LineEditor lines={lines} items={data.items} accounts={data.accounts} taxCodes={data.taxCodes} taxLevel={fields.tax_level} purchaseAccount={purchaseAccount} inventoryAccount={inventoryAccount} updateLine={updateLine} removeLine={removeLine} addLine={addLine} showDiscount={false} />
-    <TotalsPreview subtotal={lineTotal} adjustment={Number(fields.adjustment || 0)} /><Field label="Internal notes"><textarea value={fields.notes} onChange={(event) => set("notes", event.target.value)} /></Field><FormFooter busy={busy} submit="Create and open credit" />
+    <TotalsPreview subtotal={lineTotal} adjustment={Number(fields.adjustment || 0)} discount={Number(fields.discount_amount || 0)} /><Field label="Internal notes"><textarea value={fields.notes} onChange={(event) => set("notes", event.target.value)} /></Field><FormFooter busy={busy} submit={initialDocument?.kind === "credit" ? "Save changes" : "Create and open credit"} />
   </form>;
 
   return <div />;
 }
 
-function LineEditor({ lines, items, accounts, taxCodes, taxLevel, purchaseAccount, inventoryAccount, updateLine, removeLine, addLine, showDiscount = true }: {
-  lines: { item_id: string; account_id: string; quantity: string; rate: string; discount_percent: string; tax_code_id: string; tds_tax_id: string }[];
+function LineEditor({ lines, items, accounts, taxCodes, taxLevel, purchaseAccount, inventoryAccount, updateLine, removeLine, addLine, showDiscount = true, settings }: {
+  lines: { item_id: string; account_id: string; quantity: string; rate: string; discount_percent: string; tax_code_id: string }[];
   items: Row[]; accounts: Row[]; taxCodes: Row[]; taxLevel: string; purchaseAccount?: Row; inventoryAccount?: Row; showDiscount?: boolean;
-  updateLine: (index: number, key: string, val: string) => void; removeLine: (index: number) => void; addLine: () => void;
+  updateLine: (index: number, key: string, val: string) => void; removeLine: (index: number) => void; addLine: () => void; settings?: ReactNode;
 }) {
   return <div className="line-editor"><div className="line-heading"><div><strong>Line items</strong><small>Amounts are calculated by the server</small></div><button type="button" className="text-button" onClick={addLine}><Icon name="plus" size={14} /> Add line</button></div>
-    {lines.map((line, index) => { const item = items.find((row) => Number(row.id) === Number(line.item_id)); return <div className="line-entry" key={index}><div className="line-entry-main"><Field label="Item"><select value={line.item_id} onChange={(event) => { updateLine(index, "item_id", event.target.value); const selected = items.find((row) => Number(row.id) === Number(event.target.value)); updateLine(index, "rate", String(selected?.cost_price ?? "0")); updateLine(index, "account_id", String(selected?.purchase_account_id ?? purchaseAccount?.id ?? inventoryAccount?.id ?? "")); }}><option value="">Choose item</option>{items.map((row) => <option key={row.id} value={row.id}>{value(row, "name")}{row.sku ? ` · ${row.sku}` : ""}</option>)}</select></Field><Field label="Account"><select value={line.account_id || String(item?.purchase_account_id ?? purchaseAccount?.id ?? inventoryAccount?.id ?? "")} onChange={(event) => updateLine(index, "account_id", event.target.value)}><option value="">Choose account</option>{accounts.map((account) => <option key={account.id} value={account.id}>{value(account, "name")}</option>)}</select></Field><Field label="Qty"><input type="number" min="0.0001" step="0.0001" value={line.quantity} onChange={(event) => updateLine(index, "quantity", event.target.value)} /></Field><Field label="Rate (INR)"><input type="number" min="0" step="0.01" value={line.rate} onChange={(event) => updateLine(index, "rate", event.target.value)} /></Field>{showDiscount && <Field label="Discount %"><input type="number" min="0" max="100" step="0.01" value={line.discount_percent} onChange={(event) => updateLine(index, "discount_percent", event.target.value)} /></Field>}{taxLevel === "ITEM" && <Field label="GST"><TaxCodeSelect value={line.tax_code_id} onChange={(val) => updateLine(index, "tax_code_id", val)} taxCodes={taxCodes} taxType="GST" /></Field>}<Field label="TDS"><TaxCodeSelect value={line.tds_tax_id} onChange={(val) => updateLine(index, "tds_tax_id", val)} taxCodes={taxCodes} taxType="TDS" /></Field></div><button type="button" className="remove-line" aria-label="Remove line" onClick={() => removeLine(index)}><Icon name="close" size={16} /></button></div>; })}
+    {settings}
+    {lines.map((line, index) => {
+      const item = items.find((row) => Number(row.id) === Number(line.item_id));
+      const amount = (Number(line.quantity) || 0) * (Number(line.rate) || 0) * (1 - (showDiscount ? Number(line.discount_percent) || 0 : 0) / 100);
+      return <div className="line-entry" key={index}><div className="line-entry-main">
+        <Field label="Item"><select value={line.item_id} onChange={(event) => { updateLine(index, "item_id", event.target.value); const selected = items.find((row) => Number(row.id) === Number(event.target.value)); updateLine(index, "rate", String(selected?.cost_price ?? "0")); updateLine(index, "account_id", String(selected?.purchase_account_id ?? purchaseAccount?.id ?? inventoryAccount?.id ?? "")); }}><option value="">Choose item</option>{items.map((row) => <option key={row.id} value={row.id}>{value(row, "name")}{row.sku ? ` · ${row.sku}` : ""}</option>)}</select></Field>
+        <Field label="Account"><select value={line.account_id || String(item?.purchase_account_id ?? purchaseAccount?.id ?? inventoryAccount?.id ?? "")} onChange={(event) => updateLine(index, "account_id", event.target.value)}><option value="">Choose account</option>{accounts.map((account) => <option key={account.id} value={account.id}>{value(account, "name")}</option>)}</select></Field>
+        <Field label="Qty"><input type="number" min="0.0001" step="0.0001" value={line.quantity} onChange={(event) => updateLine(index, "quantity", event.target.value)} /></Field>
+        <Field label="Rate (INR)"><input type="number" min="0" step="0.01" value={line.rate} onChange={(event) => updateLine(index, "rate", event.target.value)} /></Field>
+        {showDiscount && <Field label="Discount %"><input type="number" min="0" max="100" step="0.01" value={line.discount_percent} onChange={(event) => updateLine(index, "discount_percent", event.target.value)} /></Field>}
+        {taxLevel === "ITEM" && <Field label="GST"><TaxCodeSelect value={line.tax_code_id} onChange={(val) => updateLine(index, "tax_code_id", val)} taxCodes={taxCodes} taxType="GST" defaultLabel={item ? `Item GST (${value(item, "gst_rate_percent", "18")}%)` : "Item GST"} /></Field>}
+        <Field label="Line total (before GST)"><output className="line-total">{money(amount)}</output></Field>
+      </div><button type="button" className="remove-line" aria-label="Remove line" onClick={() => removeLine(index)}><Icon name="close" size={16} /></button></div>;
+    })}
   </div>;
 }
 
-function TaxCodeSelect({ value: selectedValue, onChange, taxCodes, taxType }: {
-  value: string; onChange: (value: string) => void; taxCodes: Row[]; taxType: "GST" | "TDS" | "TCS";
+function TaxCodeSelect({ value: selectedValue, onChange, taxCodes, taxType, defaultLabel }: {
+  value: string; onChange: (value: string) => void; taxCodes: Row[]; taxType: "GST"; defaultLabel?: string;
 }) {
   return <select value={selectedValue} onChange={(event) => onChange(event.target.value)}>
-    <option value="">No {taxType} code</option>
+    <option value="">{defaultLabel ?? `No ${taxType} code`}</option>
     {taxCodes.filter((taxCode) => taxCode.tax_type === taxType && taxCode.is_active !== false).map((taxCode) => <option key={taxCode.id} value={taxCode.id}>{value(taxCode, "code")} · {value(taxCode, "rate_percent")}%</option>)}
   </select>;
 }
 
-function TotalsPreview({ subtotal, adjustment }: { subtotal: number; adjustment: number }) {
-  return <div className="totals-preview"><span>Subtotal <strong>{money(subtotal)}</strong></span>{adjustment !== 0 && <span>Adjustment <strong>{money(adjustment)}</strong></span>}<span className="totals-estimate">Estimated before tax <strong>{money(Math.max(0, subtotal + adjustment))}</strong></span><small>Final tax and total are computed by the API.</small></div>;
+function TotalsPreview({ subtotal, adjustment, discount = 0 }: { subtotal: number; adjustment: number; discount?: number }) {
+  return <div className="totals-preview"><span>Subtotal <strong>{money(subtotal)}</strong></span>{discount !== 0 && <span>Discount <strong>{money(discount)}</strong></span>}{adjustment !== 0 && <span>Adjustment <strong>{money(adjustment)}</strong></span>}<span className="totals-estimate">Estimated before GST <strong>{money(Math.max(0, subtotal - discount + adjustment))}</strong></span><small>Final GST and total are computed by the API.</small></div>;
 }
 
 function Field({ label, required, wide, children }: { label: string; required?: boolean; wide?: boolean; children: ReactNode }) {
@@ -939,9 +1282,18 @@ function numericValue(row: Row | undefined, key: string): number | undefined {
 function masterLabel(master: string) {
   const labels: Record<string, string> = {
     category: "Category", brand: "Brand", manufacturer: "Manufacturer",
-    unit: "Unit", account: "Account", tax: "Tax code",
+    unit: "Unit", account: "Account", tax: "Tax code", "shipment-preference": "Shipment preference",
   };
   return labels[master] ?? "Record";
+}
+
+function formRecordLabel(kind: FormKind) {
+  if (kind.startsWith("master-")) return masterLabel(kind.slice("master-".length)).toLowerCase();
+  const labels: Partial<Record<FormKind, string>> = {
+    vendor: "vendor", address: "delivery address", item: "item", order: "purchase order",
+    receive: "purchase receipt", bill: "vendor bill", payment: "payment", credit: "vendor credit",
+  };
+  return labels[kind] ?? "record";
 }
 
 function modalTitle(kind: Exclude<ModalKind, null>) {
@@ -952,7 +1304,7 @@ function modalTitle(kind: Exclude<ModalKind, null>) {
     credit: "Create vendor credit", address: "Add delivery address",
     "master-category": "Add category", "master-brand": "Add brand",
     "master-manufacturer": "Add manufacturer", "master-unit": "Add unit",
-    "master-account": "Add account", "master-tax": "Add tax code",
+    "master-account": "Add account", "master-tax": "Add tax code", "master-shipment-preference": "Add shipment preference",
   };
   return titles[kind];
 }
@@ -966,7 +1318,7 @@ function modalSubtitle(kind: Exclude<ModalKind, null>) {
     credit: "Create and open a credit for this vendor.", address: "Save a reusable shop delivery location.",
     "master-category": "Organize goods with shop-specific categories.", "master-brand": "Add a brand to your shop's item directory.",
     "master-manufacturer": "Add a manufacturer to your item directory.", "master-unit": "Create a reusable item unit.",
-    "master-account": "Add a chart-of-accounts entry for this shop.", "master-tax": "Configure a GST, TDS, or TCS tax code.",
+    "master-account": "Add a chart-of-accounts entry for this shop.", "master-tax": "Configure a GST rate for this shop.", "master-shipment-preference": "Create a reusable shipping method for purchase orders.",
   };
   return subtitles[kind];
 }

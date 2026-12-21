@@ -128,10 +128,10 @@ def _tax_rates_for_bill(session: Session, shop_id: int, payload: BillInput) -> t
         raise DomainError("Bill requires a sent or received purchase order", 409)
     require_address(session, shop_id, payload.delivery_address_id)
     transaction_code = _tax_code(session, shop_id, payload.transaction_tax_id, TaxType.GST)
-    tcs_code = _tax_code(session, shop_id, payload.tcs_tax_id, TaxType.TCS)
     line_inputs = []
     for line in payload.lines:
         _account(session, shop_id, line.account_id)
+        item = None
         if line.item_id is not None:
             from app.models import Item
 
@@ -145,14 +145,12 @@ def _tax_rates_for_bill(session: Session, shop_id: int, payload: BillInput) -> t
             if item is None:
                 raise DomainError("Bill item not found in this shop", 422)
         tax_code = _tax_code(session, shop_id, line.tax_code_id, TaxType.GST)
-        tds_code = _tax_code(session, shop_id, line.tds_tax_id, TaxType.TDS)
         line_inputs.append(
             {
                 "quantity": line.quantity,
                 "rate": line.rate,
                 "discount_percent": line.discount_percent,
-                "tax_percent": tax_code.rate_percent if tax_code else Decimal(0),
-                "tds_percent": tds_code.rate_percent if tds_code else Decimal(0),
+                "tax_percent": tax_code.rate_percent if tax_code else item.gst_rate_percent if item else Decimal(0),
             }
         )
     if payload.tax_level == TaxLevel.TRANSACTION:
@@ -162,7 +160,6 @@ def _tax_rates_for_bill(session: Session, shop_id: int, payload: BillInput) -> t
         raise DomainError("Transaction tax code requires TRANSACTION tax level", 422)
     return {
         "transaction_code": transaction_code,
-        "tcs_code": tcs_code,
         "line_inputs": line_inputs,
         "purchase_order": po,
     }, line_inputs
@@ -184,7 +181,6 @@ def _calculate_bill(
         transaction_tax_percent=(
             refs["transaction_code"].rate_percent if refs["transaction_code"] else Decimal(0)
         ),
-        tcs_percent=refs["tcs_code"].rate_percent if refs["tcs_code"] else Decimal(0),
     )
     assert_client_total(payload.client_total, calculation["total"])
     _guard_overbilling(
@@ -258,10 +254,8 @@ def _set_bill_lines(
                 rate=line.rate,
                 discount_percent=line.discount_percent,
                 tax_code_id=line.tax_code_id,
-                tds_tax_id=line.tds_tax_id,
                 line_amount=values["line_amount"],
                 tax_amount=values["tax_amount"],
-                tds_amount=values["tds_amount"],
             )
             for line, values in zip(payload.lines, calculation["lines"], strict=True)
         ]
@@ -287,7 +281,6 @@ def create_bill(session: Session, shop_id: int, payload: BillInput) -> Bill:
         subject=payload.subject,
         tax_level=payload.tax_level,
         transaction_tax_id=payload.transaction_tax_id,
-        tcs_tax_id=payload.tcs_tax_id,
         discount_scope=payload.discount_scope,
         notes=payload.notes,
         pdf_template_id=payload.pdf_template_id,
@@ -296,8 +289,6 @@ def create_bill(session: Session, shop_id: int, payload: BillInput) -> Bill:
         discount_amount=calculation["discount_amount"],
         adjustment=calculation["adjustment"],
         tax_amount=calculation["tax_amount"],
-        tcs_amount=calculation["tcs_amount"],
-        tds_amount=calculation["tds_amount"],
         total=calculation["total"],
         balance_due=0,
         status=BillStatus.DRAFT,
@@ -333,7 +324,6 @@ def update_bill(session: Session, shop_id: int, bill_id: int, payload: BillInput
     bill.subject = payload.subject
     bill.tax_level = payload.tax_level
     bill.transaction_tax_id = payload.transaction_tax_id
-    bill.tcs_tax_id = payload.tcs_tax_id
     bill.discount_scope = payload.discount_scope
     bill.notes = payload.notes
     bill.pdf_template_id = payload.pdf_template_id
@@ -342,8 +332,6 @@ def update_bill(session: Session, shop_id: int, bill_id: int, payload: BillInput
     bill.discount_amount = calculation["discount_amount"]
     bill.adjustment = calculation["adjustment"]
     bill.tax_amount = calculation["tax_amount"]
-    bill.tcs_amount = calculation["tcs_amount"]
-    bill.tds_amount = calculation["tds_amount"]
     bill.total = calculation["total"]
     _set_bill_lines(session, shop_id, bill, payload, calculation)
     session.flush()
@@ -383,14 +371,6 @@ def _bill_journal_lines(session: Session, bill: Bill) -> list[PostingLine]:
                 memo="Input GST",
             )
         )
-    if bill.tcs_amount:
-        postings.append(
-            PostingLine(
-                account_id=_tax_account(session, bill.shop_id, bill.tcs_tax_id, "TCS_RECEIVABLE"),
-                debit=bill.tcs_amount,
-                memo="Vendor TCS",
-            )
-        )
     if bill.adjustment > 0:
         postings.append(
             PostingLine(account_id=first_account_id, debit=bill.adjustment, memo="Bill adjustment")
@@ -407,26 +387,7 @@ def _bill_journal_lines(session: Session, bill: Bill) -> list[PostingLine]:
                 memo="Bill discount",
             )
         )
-    if bill.tds_amount:
-        tds_amount_by_tax: dict[int | None, Decimal] = {}
-        for line in lines:
-            tds_amount_by_tax[line.tds_tax_id] = (
-                tds_amount_by_tax.get(line.tds_tax_id, Decimal(0)) + line.tds_amount
-            )
-        for tax_code_id, amount in tds_amount_by_tax.items():
-            if amount:
-                postings.append(
-                    PostingLine(
-                        account_id=_tax_account(
-                            session, bill.shop_id, tax_code_id, "TDS_PAYABLE"
-                        ),
-                        credit=amount,
-                        memo="TDS withheld",
-                    )
-                )
-    payable = money(bill.total - bill.tds_amount)
-    if payable < 0:
-        raise DomainError("TDS cannot exceed the bill total", 422)
+    payable = money(bill.total)
     postings.append(
         PostingLine(
             account_id=system_account(session, bill.shop_id, "ACCOUNTS_PAYABLE").id,
@@ -523,6 +484,47 @@ def create_payment(session: Session, shop_id: int, payload: PaymentInput) -> Pay
     )
 
 
+def update_payment(
+    session: Session, shop_id: int, payment_id: int, payload: PaymentInput
+) -> PaymentMade:
+    payment = session.scalar(
+        select(PaymentMade)
+        .where(PaymentMade.shop_id == shop_id, PaymentMade.id == payment_id)
+        .with_for_update()
+    )
+    if payment is None:
+        raise DomainError("Payment not found", 404)
+    if payment.status != PaymentStatus.DRAFT:
+        raise DomainError("Only draft payments can be edited", 409)
+
+    bill = session.scalar(
+        select(Bill)
+        .where(Bill.shop_id == shop_id, Bill.id == payload.bill_id)
+        .with_for_update()
+    )
+    if bill is None or bill.vendor_id != payload.vendor_id:
+        raise DomainError("Payment must reference a bill for the same shop and vendor", 422)
+    if bill.status in (BillStatus.DRAFT, BillStatus.VOID):
+        raise DomainError("Payment bill must be open", 409)
+    account = _account(session, shop_id, payload.paid_through_account_id)
+    if account.account_type != AccountType.ASSET:
+        raise DomainError("Paid-through account must be an asset account", 422)
+    if payload.payment_amount > bill.balance_due:
+        raise DomainError("Payment amount exceeds the bill balance", 409)
+
+    payment.vendor_id = payload.vendor_id
+    payment.bill_id = payload.bill_id
+    payment.payment_amount = money(payload.payment_amount)
+    payment.payment_date = payload.payment_date
+    payment.payment_mode = payload.payment_mode
+    payment.paid_through_account_id = payload.paid_through_account_id
+    payment.reference_number = payload.reference_number
+    payment.internal_notes = payload.internal_notes
+    payment.custom_fields = payload.custom_fields
+    session.flush()
+    return payment
+
+
 def post_payment(
     session: Session, shop_id: int, payment_id: int, payment_date: date | None = None
 ) -> PaymentMade:
@@ -597,9 +599,7 @@ def open_bill(
     shop = require_shop(session, shop_id)
     address = require_address(session, shop_id, bill.delivery_address_id)
     bill.shop_snapshot, bill.delivery_address_snapshot = document_snapshot(shop, address)
-    bill.balance_due = money(bill.total - bill.tds_amount)
-    if bill.balance_due < 0:
-        raise DomainError("TDS cannot exceed the bill total", 422)
+    bill.balance_due = money(bill.total)
     bill.status = BillStatus.OPEN
     bill.opened_at = datetime.now(timezone.utc)
     post_journal(
@@ -714,7 +714,7 @@ def void_payment(session: Session, shop_id: int, payment_id: int) -> PaymentMade
         raise DomainError("Payment journal entry not found", 409)
     reverse_journal(session, entry, entry_date=date.today(), memo=f"Void payment {payment.payment_number}")
     bill.balance_due = money(bill.balance_due + payment.payment_amount)
-    if bill.balance_due > bill.total - bill.tds_amount:
+    if bill.balance_due > bill.total:
         raise DomainError("Payment reversal exceeds bill balance", 409)
     _refresh_bill_status(bill)
     payment.status = PaymentStatus.VOID
@@ -734,29 +734,29 @@ def _credit_calculation(session: Session, shop_id: int, payload: VendorCreditInp
         raise DomainError("Vendor not found in this shop", 422)
     require_address(session, shop_id, payload.delivery_address_id)
     transaction_code = _tax_code(session, shop_id, payload.transaction_tax_id, TaxType.GST)
-    tcs_code = _tax_code(session, shop_id, payload.tcs_tax_id, TaxType.TCS)
     line_inputs = []
     for line in payload.lines:
         _account(session, shop_id, line.account_id)
+        item = None
         if line.item_id is not None:
             from app.models import Item
 
-            if session.scalar(
-                select(Item.id).where(
+            item = session.scalar(
+                select(Item).where(
                     Item.shop_id == shop_id,
                     Item.id == line.item_id,
                     Item.deleted_at.is_(None),
                 )
-            ) is None:
+            )
+            if item is None:
                 raise DomainError("Vendor credit item not found in this shop", 422)
         _tax_code(session, shop_id, line.tax_code_id, TaxType.GST)
-        _tax_code(session, shop_id, line.tds_tax_id, TaxType.TDS)
         tax = _tax_code(session, shop_id, line.tax_code_id, TaxType.GST)
         line_inputs.append(
             {
                 "quantity": line.quantity,
                 "rate": line.rate,
-                "tax_percent": tax.rate_percent if tax else Decimal(0),
+                "tax_percent": tax.rate_percent if tax else item.gst_rate_percent if item else Decimal(0),
             }
         )
     if payload.tax_level == TaxLevel.TRANSACTION:
@@ -773,10 +773,9 @@ def _credit_calculation(session: Session, shop_id: int, payload: VendorCreditInp
         transaction_tax_percent=(
             transaction_code.rate_percent if transaction_code else Decimal(0)
         ),
-        tcs_percent=tcs_code.rate_percent if tcs_code else Decimal(0),
     )
     assert_client_total(payload.client_total, calculation["total"])
-    return {"transaction_code": transaction_code, "tcs_code": tcs_code, **calculation}
+    return {"transaction_code": transaction_code, **calculation}
 
 
 def _set_credit_lines(
@@ -799,7 +798,6 @@ def _set_credit_lines(
                 quantity=line.quantity,
                 rate=line.rate,
                 tax_code_id=line.tax_code_id,
-                tds_tax_id=line.tds_tax_id,
                 line_amount=result["line_amount"],
                 tax_amount=result["tax_amount"],
             )
@@ -824,14 +822,12 @@ def create_vendor_credit(
         subject=payload.subject,
         tax_level=payload.tax_level,
         transaction_tax_id=payload.transaction_tax_id,
-        tcs_tax_id=payload.tcs_tax_id,
         notes=payload.notes,
         custom_fields=payload.custom_fields,
         sub_total=calculation["sub_total"],
         discount_amount=calculation["discount_amount"],
         adjustment=calculation["adjustment"],
         tax_amount=calculation["tax_amount"],
-        tcs_amount=calculation["tcs_amount"],
         total=calculation["total"],
         credits_remaining=0,
         status=VendorCreditStatus.DRAFT,
@@ -863,7 +859,6 @@ def update_vendor_credit(
         "subject",
         "tax_level",
         "transaction_tax_id",
-        "tcs_tax_id",
         "notes",
         "custom_fields",
     ):
@@ -873,7 +868,6 @@ def update_vendor_credit(
         "discount_amount",
         "adjustment",
         "tax_amount",
-        "tcs_amount",
         "total",
     ):
         setattr(credit, field, calculation[field])
@@ -930,16 +924,6 @@ def _credit_journal_lines(session: Session, credit: VendorCredit) -> list[Postin
                 ),
                 credit=credit.tax_amount,
                 memo="Reverse input GST",
-            )
-        )
-    if credit.tcs_amount:
-        postings.append(
-            PostingLine(
-                account_id=_tax_account(
-                    session, credit.shop_id, credit.tcs_tax_id, "TCS_RECEIVABLE"
-                ),
-                credit=credit.tcs_amount,
-                memo="Reverse vendor TCS",
             )
         )
     return postings

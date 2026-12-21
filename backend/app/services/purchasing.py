@@ -11,6 +11,7 @@ from app.models import (
     Bill,
     BillStatus,
     DiscountScope,
+    Item,
     PaymentTerms,
     PurchaseOrder,
     PurchaseOrderItem,
@@ -114,41 +115,51 @@ def _validated_po_lines(session: Session, shop_id: int, payload: PurchaseOrderIn
         if item is None:
             raise DomainError("Purchase order item not found in this shop", 422)
         _tax_code(session, shop_id, line.tax_code_id, TaxType.GST)
-        _tax_code(session, shop_id, line.tds_tax_id, TaxType.TDS)
     if payload.tax_level == TaxLevel.TRANSACTION:
         _tax_code(session, shop_id, payload.transaction_tax_id, TaxType.GST)
         if any(line.tax_code_id is not None for line in payload.lines):
             raise DomainError("Line tax codes cannot be used with TRANSACTION tax level", 422)
     elif payload.transaction_tax_id is not None:
         raise DomainError("Transaction tax code requires TRANSACTION tax level", 422)
-    _tax_code(session, shop_id, payload.tcs_tax_id, TaxType.TCS)
     return address
 
 
 def _calculate_po(session: Session, shop_id: int, payload: PurchaseOrderInput) -> dict:
     address = _validated_po_lines(session, shop_id, payload)
     transaction_code = _tax_code(session, shop_id, payload.transaction_tax_id, TaxType.GST)
-    tcs_code = _tax_code(session, shop_id, payload.tcs_tax_id, TaxType.TCS)
     line_inputs = []
     for line in payload.lines:
         tax_code = _tax_code(session, shop_id, line.tax_code_id, TaxType.GST)
+        item = session.scalar(
+            select(Item).where(Item.shop_id == shop_id, Item.id == line.item_id)
+        )
+        gst_percent = line.gst_rate_percent if line.gst_rate_percent is not None else (
+            tax_code.rate_percent if tax_code else item.gst_rate_percent
+        )
         line_inputs.append(
             {
                 "quantity": line.quantity,
                 "rate": line.rate,
                 "discount_percent": line.discount_percent,
-                "tax_percent": tax_code.rate_percent if tax_code else Decimal(0),
+                "tax_percent": gst_percent,
             }
         )
+    order_discount = payload.order_discount
+    if payload.order_discount_percent is not None:
+        subtotal = sum((money(line.quantity * line.rate) for line in payload.lines), Decimal(0))
+        order_discount = money(subtotal * payload.order_discount_percent / Decimal(100))
     calculated = calculate_document(
         line_inputs,
         tax_level=payload.tax_level,
         discount_scope=payload.discount_scope,
-        order_discount=payload.order_discount,
+        order_discount=order_discount,
         adjustment=payload.adjustment,
-        transaction_tax_percent=transaction_code.rate_percent if transaction_code else Decimal(0),
-        tcs_percent=tcs_code.rate_percent if tcs_code else Decimal(0),
+        transaction_tax_percent=payload.transaction_gst_percent if payload.transaction_gst_percent is not None else (
+            transaction_code.rate_percent if transaction_code else Decimal(0)
+        ),
     )
+    for calculated_line, line_input in zip(calculated["lines"], line_inputs, strict=True):
+        calculated_line["gst_rate_percent"] = line_input["tax_percent"]
     assert_client_total(payload.client_total, calculated["total"])
     return {"address": address, **calculated}
 
@@ -174,7 +185,7 @@ def _set_po_lines(
                 rate=line.rate,
                 discount_percent=line.discount_percent,
                 tax_code_id=line.tax_code_id,
-                tds_tax_id=line.tds_tax_id,
+                gst_rate_percent=values["gst_rate_percent"],
                 line_amount=values["line_amount"],
                 tax_amount=values["tax_amount"],
             )
@@ -200,13 +211,13 @@ def create_purchase_order(session: Session, shop_id: int, payload: PurchaseOrder
         shipment_preference_id=shipment_id,
         tax_level=payload.tax_level,
         transaction_tax_id=payload.transaction_tax_id,
+        transaction_gst_percent=payload.transaction_gst_percent,
         discount_scope=payload.discount_scope,
         order_discount=calculation["discount_amount"],
+        order_discount_percent=payload.order_discount_percent,
         adjustment=calculation["adjustment"],
-        tcs_tax_id=payload.tcs_tax_id,
         sub_total=calculation["sub_total"],
         tax_amount=calculation["tax_amount"],
-        tcs_amount=calculation["tcs_amount"],
         total=calculation["total"],
         notes=payload.notes,
         terms_and_conditions=payload.terms_and_conditions,
@@ -243,13 +254,13 @@ def update_purchase_order(
     po.shipment_preference_id = shipment_id
     po.tax_level = payload.tax_level
     po.transaction_tax_id = payload.transaction_tax_id
+    po.transaction_gst_percent = payload.transaction_gst_percent
     po.discount_scope = payload.discount_scope
     po.order_discount = calculation["discount_amount"]
+    po.order_discount_percent = payload.order_discount_percent
     po.adjustment = calculation["adjustment"]
-    po.tcs_tax_id = payload.tcs_tax_id
     po.sub_total = calculation["sub_total"]
     po.tax_amount = calculation["tax_amount"]
-    po.tcs_amount = calculation["tcs_amount"]
     po.total = calculation["total"]
     po.notes = payload.notes
     po.terms_and_conditions = payload.terms_and_conditions

@@ -17,6 +17,7 @@ from app.services.common import DomainError, require_shop
 from app.services.items import (
     add_item_media,
     create_item,
+    restore_item,
     soft_delete_item,
     update_item,
 )
@@ -64,14 +65,14 @@ def create_item_endpoint(
 def list_items(
     shop_id: int,
     q: str | None = None,
+    archived: bool = False,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     session: Session = Depends(get_db),
 ):
     require_shop(session, shop_id)
-    statement = select(Item).where(
-        Item.shop_id == shop_id, Item.deleted_at.is_(None)
-    )
+    deletion_filter = Item.deleted_at.is_not(None) if archived else Item.deleted_at.is_(None)
+    statement = select(Item).where(Item.shop_id == shop_id, deletion_filter)
     if q:
         token = q.strip()
         identifier_match = select(ItemIdentifier.id).where(
@@ -117,6 +118,15 @@ def update_item_endpoint(
 def delete_item(shop_id: int, item_id: int, session: Session = Depends(get_db)):
     with session.begin():
         soft_delete_item(session, shop_id, item_id)
+
+
+@router.post("/shops/{shop_id}/items/{item_id}/restore")
+def restore_item_endpoint(shop_id: int, item_id: int, session: Session = Depends(get_db)):
+    with session.begin():
+        require_shop(session, shop_id)
+        item = restore_item(session, shop_id, item_id)
+        response = _item_response(session, item)
+    return response
 
 
 @router.post("/shops/{shop_id}/items/{item_id}/images", status_code=201)

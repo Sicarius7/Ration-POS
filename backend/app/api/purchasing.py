@@ -25,6 +25,7 @@ from app.services.inventory import (
     create_purchase_receive,
     lookup_item_for_scan,
     post_purchase_receive,
+    update_purchase_receive,
 )
 from app.services.purchasing import (
     cancel_purchase_order,
@@ -145,10 +146,11 @@ def replace_po_items(
             "shipment_preference_id": po.shipment_preference_id,
             "tax_level": po.tax_level,
             "transaction_tax_id": po.transaction_tax_id,
+            "transaction_gst_percent": po.transaction_gst_percent,
             "discount_scope": po.discount_scope,
             "order_discount": po.order_discount,
+            "order_discount_percent": po.order_discount_percent,
             "adjustment": po.adjustment,
-            "tcs_tax_id": po.tcs_tax_id,
             "notes": po.notes,
             "terms_and_conditions": po.terms_and_conditions,
             "pdf_template_id": po.pdf_template_id,
@@ -219,6 +221,19 @@ def get_receive(shop_id: int, receive_id: int, session: Session = Depends(get_db
     if receive is None:
         raise DomainError("Purchase receive not found", 404)
     return _receive_response(session, receive)
+
+
+@router.put("/shops/{shop_id}/purchase-receives/{receive_id}")
+def update_receive(
+    shop_id: int,
+    receive_id: int,
+    payload: PurchaseReceiveInput,
+    session: Session = Depends(get_db),
+):
+    with session.begin():
+        receive = update_purchase_receive(session, shop_id, receive_id, payload)
+        response = _receive_response(session, receive)
+    return response
 
 
 @router.post("/shops/{shop_id}/purchase-receives/{receive_id}/receive")

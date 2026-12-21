@@ -165,6 +165,7 @@ def _item_values(
         "item_type": payload.item_type,
         "unit_id": unit_id,
         "sku": sku,
+        "gst_rate_percent": payload.gst_rate_percent,
         "description": payload.description,
         "sales_info_enabled": payload.sales_info_enabled,
         "selling_price": payload.selling_price if payload.sales_info_enabled else None,
@@ -339,6 +340,42 @@ def soft_delete_item(session: Session, shop_id: int, item_id: int) -> Item:
     return item
 
 
+def restore_item(session: Session, shop_id: int, item_id: int) -> Item:
+    item = session.scalar(
+        select(Item).where(
+            Item.shop_id == shop_id,
+            Item.id == item_id,
+            Item.deleted_at.is_not(None),
+        ).with_for_update()
+    )
+    if item is None:
+        raise DomainError("Archived item not found", 404)
+    if item.sku and session.scalar(
+        select(Item.id).where(
+            Item.shop_id == shop_id,
+            Item.id != item_id,
+            Item.deleted_at.is_(None),
+            func.lower(Item.sku) == item.sku.lower(),
+        ).limit(1)
+    ) is not None:
+        raise DomainError("SKU is already in use by an active item", 409)
+
+    for model, master_id in (
+        (Category, item.category_id),
+        (Brand, item.brand_id),
+        (Manufacturer, item.manufacturer_id),
+        (Unit, item.unit_id),
+        (Vendor, item.preferred_vendor_id),
+        (Account, item.sales_account_id),
+        (Account, item.purchase_account_id),
+    ):
+        _active_master(session, model, shop_id, master_id)
+
+    item.deleted_at = None
+    session.flush()
+    return item
+
+
 def soft_delete_master(session: Session, model: type, shop_id: int, record_id: int):
     record = session.scalar(
         select(model).where(
@@ -410,31 +447,27 @@ def soft_delete_master(session: Session, model: type, shop_id: int, record_id: i
         references = (
             select(PurchaseOrderItem.id).where(
                 PurchaseOrderItem.shop_id == shop_id,
-                (PurchaseOrderItem.tax_code_id == record_id)
-                | (PurchaseOrderItem.tds_tax_id == record_id),
+                PurchaseOrderItem.tax_code_id == record_id,
             ),
             select(BillItem.id).where(
                 BillItem.shop_id == shop_id,
-                (BillItem.tax_code_id == record_id) | (BillItem.tds_tax_id == record_id),
+                BillItem.tax_code_id == record_id,
             ),
             select(VendorCreditItem.id).where(
                 VendorCreditItem.shop_id == shop_id,
-                (VendorCreditItem.tax_code_id == record_id)
-                | (VendorCreditItem.tds_tax_id == record_id),
+                VendorCreditItem.tax_code_id == record_id,
             ),
             select(PurchaseOrder.id).where(
                 PurchaseOrder.shop_id == shop_id,
-                (PurchaseOrder.transaction_tax_id == record_id)
-                | (PurchaseOrder.tcs_tax_id == record_id),
+                PurchaseOrder.transaction_tax_id == record_id,
             ),
             select(Bill.id).where(
                 Bill.shop_id == shop_id,
-                (Bill.transaction_tax_id == record_id) | (Bill.tcs_tax_id == record_id),
+                Bill.transaction_tax_id == record_id,
             ),
             select(VendorCredit.id).where(
                 VendorCredit.shop_id == shop_id,
-                (VendorCredit.transaction_tax_id == record_id)
-                | (VendorCredit.tcs_tax_id == record_id),
+                VendorCredit.transaction_tax_id == record_id,
             ),
         )
         if any(session.scalar(query.limit(1)) is not None for query in references):
@@ -442,5 +475,52 @@ def soft_delete_master(session: Session, model: type, shop_id: int, record_id: i
     if reference_query is not None and session.scalar(reference_query.limit(1)) is not None:
         raise DomainError("Record is referenced by an active item", 409)
     record.deleted_at = datetime.now(timezone.utc)
+    session.flush()
+    return record
+
+
+def restore_master(session: Session, model: type, shop_id: int, record_id: int):
+    record = session.scalar(
+        select(model).where(
+            model.shop_id == shop_id, model.id == record_id, model.deleted_at.is_not(None)
+        ).with_for_update()
+    )
+    if record is None:
+        raise DomainError("Archived record not found", 404)
+
+    duplicate_query = None
+    if model is Account:
+        duplicate_query = select(Account.id).where(
+            Account.shop_id == shop_id,
+            Account.id != record_id,
+            Account.deleted_at.is_(None),
+            func.lower(Account.code) == record.code.lower(),
+        )
+    elif model is TaxCode:
+        duplicate_query = select(TaxCode.id).where(
+            TaxCode.shop_id == shop_id,
+            TaxCode.id != record_id,
+            TaxCode.deleted_at.is_(None),
+            func.lower(TaxCode.code) == record.code.lower(),
+        )
+    elif model is Category or model is ShipmentPreference:
+        duplicate_query = select(model.id).where(
+            model.shop_id == shop_id,
+            model.id != record_id,
+            model.deleted_at.is_(None),
+            func.lower(model.name) == record.name.lower(),
+        )
+    elif model is Unit:
+        duplicate_query = select(Unit.id).where(
+            Unit.shop_id == shop_id,
+            Unit.id != record_id,
+            Unit.deleted_at.is_(None),
+            (func.lower(Unit.name) == record.name.lower())
+            | (func.lower(Unit.abbreviation) == record.abbreviation.lower()),
+        )
+    if duplicate_query is not None and session.scalar(duplicate_query.limit(1)) is not None:
+        raise DomainError("An active record already uses this code or name", 409)
+
+    record.deleted_at = None
     session.flush()
     return record

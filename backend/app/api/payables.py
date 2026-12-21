@@ -35,6 +35,7 @@ from app.services.payables import (
     open_vendor_credit,
     post_payment,
     update_bill,
+    update_payment,
     update_vendor_credit,
     void_bill,
     void_payment,
@@ -240,6 +241,19 @@ def get_payment(shop_id: int, payment_id: int, session: Session = Depends(get_db
     if payment is None:
         raise DomainError("Payment not found", 404)
     return _payment_response(session, payment)
+
+
+@router.put("/shops/{shop_id}/payments-made/{payment_id}")
+def update_payment_endpoint(
+    shop_id: int,
+    payment_id: int,
+    payload: PaymentInput,
+    session: Session = Depends(get_db),
+):
+    with session.begin():
+        payment = update_payment(session, shop_id, payment_id, payload)
+        response = _payment_response(session, payment)
+    return response
 
 
 @router.post("/shops/{shop_id}/payments-made/{payment_id}/paid")

@@ -33,7 +33,7 @@ from app.schemas import (
     VendorInput,
 )
 from app.services.common import DomainError, require_shop
-from app.services.items import soft_delete_master
+from app.services.items import restore_master, soft_delete_master
 from app.services.masters import create_master, create_shop_with_accounts, list_masters, update_master
 
 router = APIRouter()
@@ -274,6 +274,7 @@ def list_master_records(
     shop_id: int,
     kind: str,
     q: str | None = None,
+    archived: bool = False,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     session: Session = Depends(get_db),
@@ -282,7 +283,8 @@ def list_master_records(
         raise DomainError("Unknown master-data type", 404)
     require_shop(session, shop_id)
     return list_masters(
-        session, MASTER_CONFIG[kind][0], shop_id, query=q, limit=limit, offset=offset
+        session, MASTER_CONFIG[kind][0], shop_id, query=q, limit=limit, offset=offset,
+        archived=archived,
     )
 
 
@@ -329,3 +331,15 @@ def delete_master_record(
         raise DomainError("Unknown master-data type", 404)
     with session.begin():
         soft_delete_master(session, MASTER_CONFIG[kind][0], shop_id, record_id)
+
+
+@router.post("/shops/{shop_id}/masters/{kind}/{record_id}/restore")
+def restore_master_record(
+    shop_id: int, kind: str, record_id: int, session: Session = Depends(get_db)
+):
+    if kind not in MASTER_CONFIG:
+        raise DomainError("Unknown master-data type", 404)
+    with session.begin():
+        require_shop(session, shop_id)
+        record = restore_master(session, MASTER_CONFIG[kind][0], shop_id, record_id)
+    return record

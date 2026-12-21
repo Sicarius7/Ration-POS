@@ -5,11 +5,13 @@ from decimal import Decimal
 from sqlalchemy import select
 
 from app.models import (
+    Account,
     Bill,
     BillStatus,
     InventoryBalance,
     InventoryMovement,
     JournalEntry,
+    JournalLine,
     JournalKind,
     PaymentMade,
     PaymentStatus,
@@ -415,6 +417,221 @@ def test_items_reject_negative_dimensions_and_duplicate_sku(client):
     item["length_cm"] = "1"
     duplicate = client.post(f"/api/v1/shops/{shop_id}/items", json=item)
     assert duplicate.status_code == 409
+
+
+def test_item_gst_defaults_to_18_and_can_be_zero(client):
+    context = _create_shop_vendor_item(client)
+    base = f"/api/v1/shops/{context['shop_id']}/items"
+    item = client.get(f"{base}/{context['item_id']}").json()
+    assert Decimal(str(item["gst_rate_percent"])) == Decimal("18")
+    created = client.post(base, json={"name": "Exempt item", "unit_id": item["unit_id"], "gst_rate_percent": 0})
+    assert created.status_code == 201, created.text
+    assert Decimal(str(created.json()["gst_rate_percent"])) == Decimal("0")
+
+
+def test_purchase_order_uses_item_gst_after_order_discount(client):
+    context = _create_shop_vendor_item(client)
+    base = f"/api/v1/shops/{context['shop_id']}"
+    payload = {
+        "vendor_id": context["vendor_id"],
+        "delivery_address_id": context["address_id"],
+        "order_date": "2026-12-01",
+        "tax_level": "ITEM",
+        "discount_scope": "ORDER",
+        "order_discount": "10",
+        "lines": [{"item_id": context["item_id"], "account_id": context["purchase_account_id"], "quantity": "10", "rate": "10"}],
+    }
+    response = client.post(f"{base}/purchase-orders", json=payload)
+    assert response.status_code == 201, response.text
+    assert Decimal(str(response.json()["tax_amount"])) == Decimal("16.20")
+    assert Decimal(str(response.json()["total"])) == Decimal("106.20")
+
+    payload["tcs_tax_id"] = 1
+    assert client.post(f"{base}/purchase-orders", json=payload).status_code == 422
+    payload.pop("tcs_tax_id")
+    payload["lines"][0]["tds_tax_id"] = 1
+    assert client.post(f"{base}/purchase-orders", json=payload).status_code == 422
+    assert client.post(f"{base}/masters/tax-codes", json={"code": "TDS", "name": "TDS", "tax_type": "TDS", "rate_percent": 1}).status_code == 422
+
+
+def test_discounted_item_gst_bill_posts_to_input_gst(client):
+    context = _create_shop_vendor_item(client)
+    po = _create_po(client, context)
+    base = f"/api/v1/shops/{context['shop_id']}"
+    response = client.post(
+        f"{base}/bills",
+        json={
+            "vendor_id": context["vendor_id"],
+            "purchase_order_id": po["id"],
+            "delivery_address_id": context["address_id"],
+            "bill_date": "2026-12-02",
+            "tax_level": "ITEM",
+            "discount_scope": "ORDER",
+            "order_discount": "10",
+            "lines": [{"item_id": context["item_id"], "account_id": context["purchase_account_id"], "quantity": "10", "rate": "10"}],
+        },
+    )
+    assert response.status_code == 201, response.text
+    assert Decimal(str(response.json()["tax_amount"])) == Decimal("16.20")
+    opened = client.post(f"{base}/bills/{response.json()['id']}/open")
+    assert opened.status_code == 200, opened.text
+    assert Decimal(str(opened.json()["balance_due"])) == Decimal("106.20")
+    with client.app.state.test_sessions() as session:
+        gst_line = session.scalar(
+            select(JournalLine)
+            .join(Account, JournalLine.account_id == Account.id)
+            .where(JournalLine.shop_id == context["shop_id"], Account.system_key == "GST_INPUT")
+        )
+        assert gst_line is not None
+        assert gst_line.debit == Decimal("16.20")
+
+
+def test_items_can_be_archived_listed_and_restored(client):
+    context = _create_shop_vendor_item(client)
+    base = f"/api/v1/shops/{context['shop_id']}/items"
+
+    archived = client.delete(f"{base}/{context['item_id']}")
+    assert archived.status_code == 204
+    assert client.get(base).json() == []
+
+    archived_items = client.get(base, params={"archived": "true"}).json()
+    assert len(archived_items) == 1
+    assert archived_items[0]["id"] == context["item_id"]
+    assert archived_items[0]["deleted_at"] is not None
+
+    restored = client.post(f"{base}/{context['item_id']}/restore")
+    assert restored.status_code == 200, restored.text
+    assert restored.json()["deleted_at"] is None
+    assert len(client.get(base).json()) == 1
+    assert client.get(base, params={"archived": "true"}).json() == []
+
+
+def test_archived_item_restore_rejects_an_active_duplicate_sku(client):
+    context = _create_shop_vendor_item(client)
+    base = f"/api/v1/shops/{context['shop_id']}/items"
+    item = client.get(f"{base}/{context['item_id']}").json()
+
+    archived = client.delete(f"{base}/{context['item_id']}")
+    assert archived.status_code == 204
+    replacement = client.post(
+        base,
+        json={"name": "Replacement rice", "unit_id": item["unit_id"], "sku": item["sku"]},
+    )
+    assert replacement.status_code == 201, replacement.text
+
+    restored = client.post(f"{base}/{context['item_id']}/restore")
+    assert restored.status_code == 409
+
+
+def test_archived_master_can_be_restored(client):
+    shop = client.post("/api/v1/shops", json={"shop_name": "Master Restore Shop"}).json()
+    base = f"/api/v1/shops/{shop['id']}/masters/categories"
+    category = client.post(base, json={"name": "Produce"})
+    assert category.status_code == 201
+    category_id = category.json()["id"]
+
+    archived = client.delete(f"{base}/{category_id}")
+    assert archived.status_code == 204
+    assert client.get(base).json() == []
+    assert len(client.get(base, params={"archived": "true"}).json()) == 1
+
+    restored = client.post(f"{base}/{category_id}/restore")
+    assert restored.status_code == 200, restored.text
+    assert client.get(base).json()[0]["id"] == category_id
+
+
+def test_draft_purchase_receive_can_be_edited_until_posted(client):
+    context = _create_shop_vendor_item(client)
+    po = _create_po(client, context)
+    base = f"/api/v1/shops/{context['shop_id']}/purchase-receives"
+    created = client.post(
+        base,
+        json={
+            "purchase_order_id": po["id"],
+            "received_date": "2026-12-02",
+            "tracking_number": "OLD-REF",
+            "lines": [{"purchase_order_item_id": po["lines"][0]["id"], "quantity_to_receive": "2"}],
+        },
+    )
+    assert created.status_code == 201, created.text
+    receive_id = created.json()["id"]
+
+    update_payload = {
+        "purchase_order_id": po["id"],
+        "received_date": "2026-12-03",
+        "tracking_number": "NEW-REF",
+        "lines": [{"purchase_order_item_id": po["lines"][0]["id"], "quantity_to_receive": "4"}],
+    }
+    updated = client.put(f"{base}/{receive_id}", json=update_payload)
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["tracking_number"] == "NEW-REF"
+    assert float(updated.json()["lines"][0]["quantity_to_receive"]) == 4
+
+    posted = client.post(f"{base}/{receive_id}/receive")
+    assert posted.status_code == 200, posted.text
+    rejected = client.put(f"{base}/{receive_id}", json=update_payload)
+    assert rejected.status_code == 409
+
+
+def test_draft_payment_can_be_edited_until_paid(client):
+    context = _create_shop_vendor_item(client)
+    po = _create_po(client, context)
+    bills = f"/api/v1/shops/{context['shop_id']}/bills"
+    bill = client.post(
+        bills,
+        json={
+            "vendor_id": context["vendor_id"],
+            "purchase_order_id": po["id"],
+            "delivery_address_id": context["address_id"],
+            "bill_date": "2026-12-02",
+            "due_date": "2026-12-30",
+            "tax_level": "TRANSACTION",
+            "discount_scope": "NONE",
+            "lines": [{
+                "item_id": context["item_id"],
+                "account_id": context["purchase_account_id"],
+                "quantity": "1",
+                "rate": "10",
+            }],
+        },
+    )
+    assert bill.status_code == 201, bill.text
+    bill_id = bill.json()["id"]
+    opened = client.post(f"{bills}/{bill_id}/open")
+    assert opened.status_code == 200, opened.text
+
+    payments = f"/api/v1/shops/{context['shop_id']}/payments-made"
+    payment = client.post(
+        payments,
+        json={
+            "vendor_id": context["vendor_id"],
+            "bill_id": bill_id,
+            "payment_amount": "2.00",
+            "payment_date": "2026-12-03",
+            "payment_mode": "BANK_TRANSFER",
+            "paid_through_account_id": context["cash_account_id"],
+        },
+    )
+    assert payment.status_code == 201, payment.text
+    payment_id = payment.json()["id"]
+    update_payload = {
+        "vendor_id": context["vendor_id"],
+        "bill_id": bill_id,
+        "payment_amount": "3.00",
+        "payment_date": "2026-12-04",
+        "payment_mode": "UPI",
+        "paid_through_account_id": context["cash_account_id"],
+        "reference_number": "UPDATED-REF",
+    }
+    updated = client.put(f"{payments}/{payment_id}", json=update_payload)
+    assert updated.status_code == 200, updated.text
+    assert float(updated.json()["payment_amount"]) == 3
+    assert updated.json()["reference_number"] == "UPDATED-REF"
+
+    paid = client.post(f"{payments}/{payment_id}/paid")
+    assert paid.status_code == 200, paid.text
+    rejected = client.put(f"{payments}/{payment_id}", json=update_payload)
+    assert rejected.status_code == 409
 
 
 def test_shop_default_addresses_cannot_cross_shop_boundaries(client):

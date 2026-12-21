@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
@@ -74,6 +74,84 @@ def create_purchase_receive(
     )
     session.add(receive)
     session.flush()
+    session.add_all(
+        [
+            PurchaseReceiveItem(
+                shop_id=shop_id,
+                purchase_receive_id=receive.id,
+                purchase_order_id=po.id,
+                purchase_order_item_id=line.purchase_order_item_id,
+                item_id=po_lines[line.purchase_order_item_id].item_id,
+                ordered_qty=po_lines[line.purchase_order_item_id].quantity,
+                already_received_qty=po_lines[line.purchase_order_item_id].received_qty,
+                in_transit_qty=0,
+                quantity_to_receive=line.quantity_to_receive,
+            )
+            for line in payload.lines
+        ]
+    )
+    session.flush()
+    return receive
+
+
+def update_purchase_receive(
+    session: Session, shop_id: int, receive_id: int, payload: PurchaseReceiveInput
+) -> PurchaseReceive:
+    receive = session.scalar(
+        select(PurchaseReceive)
+        .where(PurchaseReceive.shop_id == shop_id, PurchaseReceive.id == receive_id)
+        .with_for_update()
+    )
+    if receive is None:
+        raise DomainError("Purchase receive not found", 404)
+    if receive.status != PurchaseReceiveStatus.DRAFT:
+        raise DomainError("Only draft purchase receives can be edited", 409)
+    if payload.purchase_order_id != receive.purchase_order_id:
+        raise DomainError("A draft receive cannot be moved to another purchase order", 409)
+
+    po = session.scalar(
+        select(PurchaseOrder)
+        .where(PurchaseOrder.shop_id == shop_id, PurchaseOrder.id == receive.purchase_order_id)
+        .with_for_update()
+    )
+    if po is None or po.status not in (
+        PurchaseOrderStatus.SENT,
+        PurchaseOrderStatus.PARTIALLY_RECEIVED,
+    ):
+        raise DomainError("Purchase order is not open for receiving", 409)
+
+    line_ids = [line.purchase_order_item_id for line in payload.lines]
+    if len(line_ids) != len(set(line_ids)):
+        raise DomainError("A PO line may appear only once in a receive", 422)
+    po_lines = {
+        line.id: line
+        for line in session.scalars(
+            select(PurchaseOrderItem)
+            .where(
+                PurchaseOrderItem.shop_id == shop_id,
+                PurchaseOrderItem.purchase_order_id == po.id,
+                PurchaseOrderItem.id.in_(line_ids),
+            )
+            .with_for_update()
+        ).all()
+    }
+    if len(po_lines) != len(line_ids):
+        raise DomainError("A receive line does not belong to this purchase order", 422)
+    for line in payload.lines:
+        po_line = po_lines[line.purchase_order_item_id]
+        if line.quantity_to_receive > po_line.quantity - po_line.received_qty:
+            raise DomainError("Receive quantity would exceed the remaining PO quantity", 409)
+
+    receive.received_date = payload.received_date
+    receive.tracking_number = payload.tracking_number
+    receive.tracking_url = payload.tracking_url
+    receive.internal_notes = payload.internal_notes
+    session.execute(
+        delete(PurchaseReceiveItem).where(
+            PurchaseReceiveItem.shop_id == shop_id,
+            PurchaseReceiveItem.purchase_receive_id == receive_id,
+        )
+    )
     session.add_all(
         [
             PurchaseReceiveItem(
