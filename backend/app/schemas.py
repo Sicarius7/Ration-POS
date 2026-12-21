@@ -15,10 +15,10 @@ from app.models import (
     TaxLevel,
 )
 
-PositiveQuantity = Field(gt=0, max_digits=18, decimal_places=4)
+PositiveQuantity = Field(gt=0, max_digits=18, decimal_places=2)
 NonNegativeMoney = Field(ge=0, max_digits=18, decimal_places=2)
-Percent = Field(ge=0, le=100, max_digits=7, decimal_places=4)
-Rate = Field(ge=0, max_digits=18, decimal_places=4)
+Percent = Field(ge=0, le=100, max_digits=7, decimal_places=2)
+Rate = Field(ge=0, max_digits=18, decimal_places=2)
 
 
 class APIModel(BaseModel):
@@ -111,15 +111,15 @@ class ItemInput(APIModel):
     brand_new: InlineBrand | None = None
     manufacturer_id: int | None = None
     manufacturer_new: InlineManufacturer | None = None
-    length_cm: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=3)
-    width_cm: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=3)
-    height_cm: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=3)
-    weight_kg: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=4)
+    length_cm: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=2)
+    width_cm: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=2)
+    height_cm: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=2)
+    weight_kg: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=2)
     item_type: ItemType = ItemType.SINGLE_ITEM
     unit_id: int | None = None
     unit_new: InlineUnit | None = None
     sku: str | None = Field(default=None, max_length=80)
-    gst_rate_percent: Decimal = Field(default=Decimal("18"), ge=0, le=100, max_digits=7, decimal_places=4)
+    gst_rate_percent: Decimal = Field(default=Decimal("18"), ge=0, le=100, max_digits=7, decimal_places=2)
     identifiers: list[str] = Field(default_factory=list, max_length=100)
     description: str | None = None
     sales_info_enabled: bool = False
@@ -157,7 +157,7 @@ class PurchaseOrderLineInput(APIModel):
     account_id: int
     quantity: Decimal = PositiveQuantity
     rate: Decimal = Rate
-    discount_percent: Decimal = Field(default=Decimal(0), ge=0, le=100, max_digits=7, decimal_places=4)
+    discount_percent: Decimal = Field(default=Decimal(0), ge=0, le=100, max_digits=7, decimal_places=2)
     tax_code_id: int | None = None
     gst_rate_percent: Decimal | None = Field(default=None, ge=0, le=100, max_digits=5, decimal_places=2)
 
@@ -209,7 +209,7 @@ class BulkPurchaseOrderItemsInput(APIModel):
 
 class PurchaseReceiveLineInput(APIModel):
     purchase_order_item_id: int
-    quantity_to_receive: Decimal = Field(ge=0, max_digits=18, decimal_places=4)
+    quantity_to_receive: Decimal = Field(ge=0, max_digits=18, decimal_places=2)
 
 
 class PurchaseReceiveInput(APIModel):
@@ -226,7 +226,7 @@ class BillLineInput(APIModel):
     account_id: int
     quantity: Decimal = PositiveQuantity
     rate: Decimal = Rate
-    discount_percent: Decimal = Field(default=Decimal(0), ge=0, le=100, max_digits=7, decimal_places=4)
+    discount_percent: Decimal = Field(default=Decimal(0), ge=0, le=100, max_digits=7, decimal_places=2)
     tax_code_id: int | None = None
 
 
@@ -243,6 +243,7 @@ class BillInput(APIModel):
     transaction_tax_id: int | None = None
     discount_scope: DiscountScope = DiscountScope.NONE
     order_discount: Decimal = Field(default=Decimal("0.00"), ge=0, max_digits=18, decimal_places=2)
+    order_discount_percent: Decimal | None = Field(default=None, ge=0, le=100, max_digits=5, decimal_places=2)
     adjustment: Decimal = Field(default=Decimal("0.00"), max_digits=18, decimal_places=2)
     notes: str | None = None
     pdf_template_id: str | None = Field(default=None, max_length=100)
@@ -258,6 +259,8 @@ class BillInput(APIModel):
             line.discount_percent != 0 for line in self.lines
         ):
             raise ValueError("Line discounts are allowed only for ITEM discount scope")
+        if self.discount_scope != DiscountScope.ORDER and self.order_discount_percent not in (None, Decimal(0)):
+            raise ValueError("Order discount percentage requires ORDER discount scope")
         return self
 
 

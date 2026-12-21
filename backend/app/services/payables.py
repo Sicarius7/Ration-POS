@@ -172,11 +172,17 @@ def _calculate_bill(
     exclude_bill_id: int | None = None,
 ) -> dict:
     refs, line_inputs = _tax_rates_for_bill(session, shop_id, payload)
+    order_discount = payload.order_discount
+    if payload.order_discount_percent is not None:
+        subtotal = sum(
+            (money(line.quantity * line.rate) for line in payload.lines), Decimal(0)
+        )
+        order_discount = money(subtotal * payload.order_discount_percent / Decimal(100))
     calculation = calculate_document(
         line_inputs,
         tax_level=payload.tax_level,
         discount_scope=payload.discount_scope,
-        order_discount=payload.order_discount,
+        order_discount=order_discount,
         adjustment=payload.adjustment,
         transaction_tax_percent=(
             refs["transaction_code"].rate_percent if refs["transaction_code"] else Decimal(0)

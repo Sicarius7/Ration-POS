@@ -467,11 +467,12 @@ def test_discounted_item_gst_bill_posts_to_input_gst(client):
             "bill_date": "2026-12-02",
             "tax_level": "ITEM",
             "discount_scope": "ORDER",
-            "order_discount": "10",
+            "order_discount_percent": "10",
             "lines": [{"item_id": context["item_id"], "account_id": context["purchase_account_id"], "quantity": "10", "rate": "10"}],
         },
     )
     assert response.status_code == 201, response.text
+    assert Decimal(str(response.json()["discount_amount"])) == Decimal("10.00")
     assert Decimal(str(response.json()["tax_amount"])) == Decimal("16.20")
     opened = client.post(f"{base}/bills/{response.json()['id']}/open")
     assert opened.status_code == 200, opened.text
