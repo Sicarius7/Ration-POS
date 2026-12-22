@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { api, dateLabel, json, money, shopPath, text, type Row } from "./api";
 
-type Screen = "overview" | "items" | "orders" | "receives" | "bills" | "payments" | "credits" | "directory" | "master-data";
+type Screen = "overview" | "items" | "inventory" | "stock-add" | "stock-quarantine" | "stock-returns" | "stock-writeoffs" | "orders" | "receives" | "bills" | "payments" | "credits" | "directory" | "master-data";
+type StockActionType = "MANUAL_RECEIPT" | "QUARANTINE" | "RELEASE" | "SUPPLIER_RETURN" | "WRITE_OFF";
 type ModalKind = "shop" | "item" | "vendor" | "order" | "receive" | "bill" | "payment" | "apply-credit" | "credit" | "advance" | "refund-advance" | "address" | "master-category" | "master-brand" | "master-manufacturer" | "master-unit" | "master-account" | "master-tax" | "master-shipment-preference" | null;
 type MasterCollection = "vendors" | "manufacturers" | "brands" | "categories" | "units" | "accounts" | "taxCodes" | "shipmentPreferences";
 type MasterRecords = Record<MasterCollection, Row[]>;
@@ -25,6 +26,8 @@ type DataSet = {
   orders: Row[];
   receives: Row[];
   bills: Row[];
+  inventory: Row[];
+  inventoryActions: Row[];
   payments: Row[];
   credits: Row[];
 };
@@ -33,13 +36,18 @@ const emptyData: DataSet = {
   shops: [], items: [], archivedItems: [], vendors: [], accounts: [], addresses: [], categories: [],
   brands: [], manufacturers: [], units: [], shipmentPreferences: [],
   archivedMasters: { vendors: [], manufacturers: [], brands: [], categories: [], units: [], accounts: [], taxCodes: [], shipmentPreferences: [] },
-  taxCodes: [], orders: [], receives: [], bills: [],
+  taxCodes: [], orders: [], receives: [], bills: [], inventory: [], inventoryActions: [],
   payments: [], credits: [],
 };
 
 const navigation: { id: Screen; label: string; icon: string; group: string }[] = [
   { id: "overview", label: "Overview", icon: "grid", group: "Workspace" },
   { id: "items", label: "Items", icon: "box", group: "Workspace" },
+  { id: "inventory", label: "Overview", icon: "grid", group: "Stock Management" },
+  { id: "stock-add", label: "Add stock", icon: "plus", group: "Stock Management" },
+  { id: "stock-quarantine", label: "Quarantine", icon: "clock", group: "Stock Management" },
+  { id: "stock-returns", label: "Supplier returns", icon: "rotate", group: "Stock Management" },
+  { id: "stock-writeoffs", label: "Write-offs", icon: "close", group: "Stock Management" },
   // { id: "orders", label: "Purchase orders", icon: "cart", group: "Purchasing" },
   // { id: "receives", label: "Receiving", icon: "receive", group: "Purchasing" },
   { id: "bills", label: "Bills", icon: "receipt", group: "Payables" },
@@ -48,6 +56,12 @@ const navigation: { id: Screen; label: string; icon: string; group: string }[] =
   { id: "directory", label: "Directory", icon: "users", group: "Manage" },
   { id: "master-data", label: "Master Data", icon: "settings", group: "Manage" },
 ];
+
+const stockActionByScreen: Partial<Record<Screen, StockActionType>> = {
+  "stock-quarantine": "QUARANTINE",
+  "stock-returns": "SUPPLIER_RETURN",
+  "stock-writeoffs": "WRITE_OFF",
+};
 
 const today = () => new Date().toISOString().slice(0, 10);
 let documentLineSequence = 0;
@@ -107,6 +121,11 @@ function Icon({ name, size = 18 }: { name: string; size?: number }) {
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name] ?? paths.grid}</svg>;
 }
 
+function quantityLabel(value: unknown) {
+  const quantity = Number(value ?? 0);
+  return new Intl.NumberFormat("en-IN", { maximumFractionDigits: 4 }).format(Number.isFinite(quantity) ? quantity : 0);
+}
+
 function Status({ status }: { status: unknown }) {
   const raw = activeStatus(status);
   const style = raw === "PAID" || raw === "RECEIVED" || raw === "APPLIED" ? "success"
@@ -134,6 +153,10 @@ function App() {
   const [selectedBill, setSelectedBill] = useState<Row | null>(null);
   const [selectedAdvance, setSelectedAdvance] = useState<Row | null>(null);
   const [detailRecord, setDetailRecord] = useState<{ title: string; row: Row } | null>(null);
+  const [settlementBill, setSettlementBill] = useState<Row | null>(null);
+  const [openingStock, setOpeningStock] = useState(false);
+  const [stockActionType, setStockActionType] = useState<StockActionType | null>(null);
+  const [billForInventoryReceipt, setBillForInventoryReceipt] = useState<Row | null>(null);
   const [search, setSearch] = useState("");
   const [mobileNav, setMobileNav] = useState(false);
 
@@ -169,7 +192,7 @@ function App() {
       localStorage.setItem("ration-shop-id", String(chosen));
       const base = shopPath(chosen);
       const [items, archivedItems, vendors, accounts, addresses, categories, brands, manufacturers, units, shipmentPreferences, taxCodes,
-        orders, receives, bills, payments, credits, archivedVendors, archivedManufacturers, archivedBrands, archivedCategories,
+        orders, receives, bills, payments, credits, inventory, inventoryActions, archivedVendors, archivedManufacturers, archivedBrands, archivedCategories,
         archivedUnits, archivedAccounts, archivedShipmentPreferences, archivedTaxCodes] = await Promise.all([
         api<Row[]>(`${base}/items?limit=200`),
         api<Row[]>(`${base}/items?archived=true&limit=200`),
@@ -187,6 +210,8 @@ function App() {
         api<Row[]>(`${base}/bills?limit=200`),
         api<Row[]>(`${base}/payments-made?limit=200`),
         api<Row[]>(`${base}/vendor-credits?limit=200`),
+        api<Row[]>(`${base}/inventory?limit=200`),
+        api<Row[]>(`${base}/inventory/actions?limit=200`),
         api<Row[]>(`${base}/masters/vendors?archived=true&limit=200`),
         api<Row[]>(`${base}/masters/manufacturers?archived=true&limit=200`),
         api<Row[]>(`${base}/masters/brands?archived=true&limit=200`),
@@ -200,7 +225,7 @@ function App() {
         const archivedGstTaxCodes = archivedTaxCodes.filter((taxCode) => taxCode.tax_type === "GST");
       setData({ shops, items, archivedItems, vendors, accounts, addresses, categories, brands, manufacturers, units, shipmentPreferences,
           archivedMasters: { vendors: archivedVendors, manufacturers: archivedManufacturers, brands: archivedBrands, categories: archivedCategories, units: archivedUnits, accounts: archivedAccounts, shipmentPreferences: archivedShipmentPreferences, taxCodes: archivedGstTaxCodes },
-          taxCodes: gstTaxCodes, orders, receives, bills, payments, credits });
+          taxCodes: gstTaxCodes, orders, receives, bills, payments, credits, inventory, inventoryActions });
     } catch (caught) {
       const message = caught instanceof Error ? caught.message : "Could not load workspace data";
       setError(message === "Internal Server Error"
@@ -230,6 +255,9 @@ function App() {
       setEditingMaster(null);
       setEditingItem(null);
       setEditingDocument(null);
+      setOpeningStock(false);
+      setStockActionType(null);
+      setBillForInventoryReceipt(null);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "The operation could not be completed");
     } finally {
@@ -261,6 +289,9 @@ function App() {
     setModal(null);
     setSelectedBill(null);
     setSelectedAdvance(null);
+    setOpeningStock(false);
+    setStockActionType(null);
+    setBillForInventoryReceipt(null);
   };
   const selectedNav = navigation.find((item) => item.id === screen);
   const editDocument = (kind: DocumentKind, row: Row) => {
@@ -269,12 +300,18 @@ function App() {
     setEditingMaster(null);
     setEditingItem(null);
     setDetailRecord(null);
+    setSettlementBill(null);
     setPageForm(kind);
     setModal(null);
   };
   const actions: Record<Screen, { label: string; kind: typeof modal } | null> = {
     overview: { label: "New purchase order", kind: "order" },
     items: { label: "Add item", kind: "item" },
+    inventory: null,
+    "stock-add": null,
+    "stock-quarantine": null,
+    "stock-returns": null,
+    "stock-writeoffs": null,
     orders: { label: "Create order", kind: "order" },
     receives: { label: "Receive goods", kind: "receive" },
     bills: { label: "Create bill", kind: "bill" },
@@ -321,7 +358,7 @@ function App() {
           <Icon name="chevron" size={15} />
         </div>
         <nav className="side-nav">
-          {(["Workspace", "Payables", "Manage"] as const).map((group) => (
+          {(["Workspace", "Stock Management", "Payables", "Manage"] as const).map((group) => (
             <div className="nav-group" key={group}>
               <span className="nav-heading">{group}</span>
               {navigation.filter((entry) => entry.group === group).map((entry) => (
@@ -348,7 +385,7 @@ function App() {
         <header className="topbar">
           <div className="topbar-left">
             <button className="icon-btn mobile-menu" aria-label="Open navigation" onClick={() => setMobileNav(true)}><Icon name="menu" /></button>
-            <div className="breadcrumbs"><span>Workspace</span><Icon name="chevron" size={14} /><strong>{pageTitle}</strong></div>
+            <div className="breadcrumbs"><span>{selectedNav?.group ?? "Workspace"}</span><Icon name="chevron" size={14} /><strong>{pageTitle}</strong></div>
           </div>
           <div className="topbar-tools">
             {!pageForm && <label className="global-search"><Icon name="search" size={17} /><input placeholder="Search this page..." value={search} onChange={(event) => setSearch(event.target.value)} /><kbd>⌘ K</kbd></label>}
@@ -367,11 +404,13 @@ function App() {
               </WorkspaceFormPage>
               : <>
                 <div className="page-heading">
-                  <div><div className="eyebrow">{screen === "overview" ? "YOUR BUSINESS AT A GLANCE" : `${currentShop ? value(currentShop, "shop_name") : "SHOP"} · WORKSPACE`}</div><h1>{screen === "overview" ? "Good business starts here." : pageTitle}</h1>
+                  <div><div className="eyebrow">{screen === "overview" ? "YOUR BUSINESS AT A GLANCE" : selectedNav?.group === "Stock Management" ? "STOCK MANAGEMENT" : `${currentShop ? value(currentShop, "shop_name") : "SHOP"} · WORKSPACE`}</div><h1>{screen === "overview" ? "Good business starts here." : pageTitle}</h1>
                     <p>{screen === "overview" ? "A clear view of what's moving, what's due, and what's next." : subtitleFor(screen)}</p></div>
                   <div className="heading-actions">
                     {screen === "overview" && <button className="button button-quiet" onClick={() => void refresh(shopId)}><Icon name="rotate" size={16} /> Refresh</button>}
                     {screen === "credits" && <button className="button button-quiet" onClick={() => openModal("advance")}><Icon name="plus" size={17} />New advanced payment</button>}
+                    {screen === "inventory" && <button className="button button-primary" onClick={() => setOpeningStock(true)}><Icon name="plus" size={17} />Set opening stock</button>}
+                    {stockActionByScreen[screen] && <button className="button button-primary" onClick={() => setStockActionType(stockActionByScreen[screen] ?? null)}><Icon name="plus" size={17} />{stockActionSubmitLabel(stockActionByScreen[screen]!)}</button>}
                     {actions[screen] && <button className="button button-primary" onClick={() => openModal(actions[screen]!.kind)}><Icon name="plus" size={17} />{actions[screen]!.label}</button>}
                   </div>
                 </div>
@@ -386,10 +425,41 @@ function App() {
                   if (!window.confirm(`Archive item "${value(item, "name", "this item")}"? It will be removed from active items.`)) return;
                   void run("Item archived", () => api(`${shopPath(shopId)}/items/${item.id}`, { method: "DELETE" }));
                 }} onRestore={(id) => void run("Item restored", () => api(`${shopPath(shopId)}/items/${id}/restore`, { method: "POST" }))} />}
+                {screen === "inventory" && <InventoryPage inventory={data.inventory} search={search} />}
+                {screen === "stock-add" && <StockAddPage
+                  actions={data.inventoryActions}
+                  inventory={data.inventory}
+                  vendors={data.vendors}
+                  bills={data.bills}
+                  search={search}
+                  onAddManually={() => setStockActionType("MANUAL_RECEIPT")}
+                  onReceiveBill={setBillForInventoryReceipt}
+                  onVoid={(id) => {
+                    if (!window.confirm("Void this stock action and reverse its inventory and accounting entries?")) return;
+                    void run("Stock action voided", () => api(`${shopPath(shopId)}/inventory/actions/${id}/void`, { method: "POST" }));
+                  }}
+                />}
+                {stockActionByScreen[screen] && <StockActionPage
+                  actionType={stockActionByScreen[screen]!}
+                  actions={data.inventoryActions}
+                  inventory={data.inventory}
+                  vendors={data.vendors}
+                  bills={data.bills}
+                  search={search}
+                  onVoid={(id) => {
+                    if (!window.confirm("Void this stock action and reverse its inventory and accounting entries?")) return;
+                    void run("Stock action voided", () => api(`${shopPath(shopId)}/inventory/actions/${id}/void`, { method: "POST" }));
+                  }}
+                />}
                 {screen === "orders" && <OrdersPage data={data} search={search} onView={(title, row) => setDetailRecord({ title, row })} onEdit={(row) => editDocument("order", row)} onSend={(id) => void run("Purchase order sent", () => api(`${shopPath(shopId)}/purchase-orders/${id}/send`, { method: "POST" }))} onCancel={(id) => void run("Purchase order cancelled", () => api(`${shopPath(shopId)}/purchase-orders/${id}/cancel`, { method: "POST" }))} />}
                 {screen === "receives" && <ReceivesPage data={data} search={search} onView={(title, row) => setDetailRecord({ title, row })} onEdit={(row) => editDocument("receive", row)} onPost={(id) => void run("Receipt posted", () => api(`${shopPath(shopId)}/purchase-receives/${id}/receive`, { method: "POST" }))} onCancel={(id) => void run("Receipt cancelled", () => api(`${shopPath(shopId)}/purchase-receives/${id}/cancel`, { method: "POST" }))} />}
-                {screen === "bills" && <BillsPage data={data} search={search} onView={(title, row) => setDetailRecord({ title, row })} onEdit={(row) => editDocument("bill", row)} onOpen={(id) => void run("Bill opened", () => api(`${shopPath(shopId)}/bills/${id}/open`, json("POST")))} onVoid={(id) => void run("Bill voided", () => api(`${shopPath(shopId)}/bills/${id}/void`, { method: "POST" }))} onPay={(bill) => { setSelectedBill(bill); openModal("payment"); }} onApplyCredit={(bill) => { setSelectedBill(bill); openModal("apply-credit"); }} />}
-                {screen === "payments" && <PaymentsPage data={data} search={search} onView={(title, row) => setDetailRecord({ title, row })} onEdit={(row) => editDocument("payment", row)} onVoid={(id) => void run("Payment voided", () => api(`${shopPath(shopId)}/payments-made/${id}/void`, { method: "POST" }))} onPost={(id) => void run("Payment posted", () => api(`${shopPath(shopId)}/payments-made/${id}/paid`, { method: "POST" }))} />}
+                {screen === "bills" && <BillsPage data={data} search={search} onView={(title, row) => setDetailRecord({ title, row })} onEdit={(row) => editDocument("bill", row)} onOpen={(id) => void run("Bill opened", () => api(`${shopPath(shopId)}/bills/${id}/open`, json("POST")))} onVoid={(id) => void run("Bill voided", () => api(`${shopPath(shopId)}/bills/${id}/void`, { method: "POST" }))} onPay={(bill) => { setSelectedBill(bill); openModal("payment"); }} onApplyCredit={(bill) => { setSelectedBill(bill); openModal("apply-credit"); }} onReceiveStock={(bill) => setBillForInventoryReceipt(bill)} />}
+                {screen === "payments" && <PaymentsPage data={data} search={search} onBillClick={(id) => {
+                  setSettlementBill(null);
+                  void api<Row>(`${shopPath(shopId)}/bills/${id}`)
+                    .then(setSettlementBill)
+                    .catch((caught: unknown) => setError(caught instanceof Error ? caught.message : "Could not load bill settlement"));
+                }} />}
                 {screen === "credits" && <CreditsPage data={data} search={search} onView={(title, row) => setDetailRecord({ title, row })} onViewAdvance={(row) => { void api<Row>(`${shopPath(shopId)}/vendor-advances/${row.id}`).then((detail) => setDetailRecord({ title: "Advanced payment", row: detail })).catch((caught: unknown) => setError(caught instanceof Error ? caught.message : "Could not load advanced payment")); }} onRefund={(row) => { setSelectedAdvance(row); openModal("refund-advance"); }} onEdit={(row) => editDocument("credit", row)} onOpen={(id) => void run("Vendor credit opened", () => api(`${shopPath(shopId)}/vendor-credits/${id}/open`, { method: "POST" }))} onVoid={(id) => { if (window.confirm("Void this credit and reverse its accounting entry?")) void run("Vendor credit voided", () => api(`${shopPath(shopId)}/vendor-credits/${id}/void`, { method: "POST" })); }} />}
                 {screen === "directory" && <DirectoryPage data={data} search={search} onView={(title, row) => setDetailRecord({ title, row })} onEditVendor={(row) => {
                   setError("");
@@ -422,6 +492,44 @@ function App() {
 
       {notice && <div className="toast"><span className="toast-check"><Icon name="check" size={15} /></span>{notice}</div>}
       {detailRecord && <Modal title={detailRecord.title} subtitle="Complete record details" onClose={() => setDetailRecord(null)}><RecordDetails row={detailRecord.row} /></Modal>}
+      {settlementBill && shopId && <Modal title={`Bill ${value(settlementBill, "bill_number")}`} subtitle="Payment and settlement breakdown" onClose={() => setSettlementBill(null)}><BillSettlementSummary bill={settlementBill} credits={data.credits} onEditPayment={(payment) => editDocument("payment", payment)} onPostPayment={(id) => {
+        setSettlementBill(null);
+        void run("Payment posted", () => api(`${shopPath(shopId)}/payments-made/${id}/paid`, { method: "POST" }));
+      }} onVoidPayment={(id) => {
+        setSettlementBill(null);
+        void run("Payment voided", () => api(`${shopPath(shopId)}/payments-made/${id}/void`, { method: "POST" }));
+      }} /></Modal>}
+      {openingStock && shopId && <Modal title="Set opening stock" subtitle="Record the starting stock count for this shop." onClose={() => setOpeningStock(false)}>
+        <InventoryOpeningForm inventory={data.inventory} busy={busy} onSubmit={(lines) => void run("Opening stock recorded", () => api(`${shopPath(shopId)}/inventory/opening-balances`, json("POST", { lines })))} />
+      </Modal>}
+      {stockActionType && shopId && <Modal title={stockActionTitle(stockActionType)} subtitle={stockActionSubtitle(stockActionType)} onClose={() => setStockActionType(null)}>
+        <InventoryActionForm
+          actionType={stockActionType}
+          data={data}
+          shopId={shopId}
+          busy={busy}
+          onRefresh={() => refresh(shopId)}
+          onCreateItem={async (label, action) => {
+            setBusy(true);
+            setError("");
+            try {
+              const created = await action();
+              await refresh(shopId);
+              setNotice(label);
+              return created;
+            } catch (caught) {
+              setError(caught instanceof Error ? caught.message : "Item creation could not be completed");
+              return null;
+            } finally {
+              setBusy(false);
+            }
+          }}
+          onSubmit={(payload) => void run("Stock action recorded", () => api(`${shopPath(shopId)}/inventory/actions`, json("POST", payload)))}
+        />
+      </Modal>}
+      {billForInventoryReceipt && shopId && <Modal title={`Receive stock · ${value(billForInventoryReceipt, "bill_number")}`} subtitle="Record delivered goods from this bill. This does not change the bill balance." onClose={() => setBillForInventoryReceipt(null)}>
+        <BillInventoryReceiptForm bill={billForInventoryReceipt} items={data.items} units={data.units} busy={busy} onSubmit={(payload) => void run("Stock received", () => api(`${shopPath(shopId)}/bills/${billForInventoryReceipt.id}/inventory-receipts`, json("POST", payload)))} />
+      </Modal>}
       {modal && (shopId || modal === "shop") && <Modal title={modalTitle(modal)} subtitle={modalSubtitle(modal)} onClose={() => setModal(null)}>
         {modal === "shop" ? <ShopForm busy={busy} onSubmit={(payload) => void run("Shop created", async () => {
           const created = await api<Row>("/shops", json("POST", payload));
@@ -438,10 +546,51 @@ function App() {
 
 function subtitleFor(screen: Screen) {
   const descriptions: Record<Screen, string> = {
-    overview: "", items: "Your goods catalog, organized and ready for every purchase.", orders: "Create orders, track delivery, and keep your vendor commitments clear.",
-    receives: "Record partial deliveries without changing stock.", bills: "Track vendor invoices, balances, and what needs attention.", payments: "Every outgoing payment, tied back to its bill.", credits: "Credit notes and advanced payments available to settle bills.", directory: "The people and places behind your purchasing workflow.", "master-data": "Manage the shared records used across your shop.",
+    overview: "", items: "Your goods catalog, organized and ready for every purchase.", inventory: "Stock on hand, quarantine, and moving weighted-average valuation.", "stock-add": "Add stock manually or receive catalog items from vendor bills.", "stock-quarantine": "Move available units into quarantine for inspection.", "stock-returns": "Record physical stock returns to suppliers and track the associated clearing balance.", "stock-writeoffs": "Write off damaged or expired stock to Inventory Loss / Damaged Goods.", orders: "Create orders, track delivery, and keep your vendor commitments clear.",
+    receives: "Record partial deliveries without changing stock.", bills: "Track vendor invoices, balances, and what needs attention.", payments: "Track outgoing payments and bill settlement adjustments together.", credits: "Credit notes and advanced payments available to settle bills.", directory: "The people and places behind your purchasing workflow.", "master-data": "Manage the shared records used across your shop.",
   };
   return descriptions[screen];
+}
+
+function stockActionLabel(actionType: string) {
+  const labels: Record<string, string> = {
+    MANUAL_RECEIPT: "Manual addition",
+    QUARANTINE: "Quarantine",
+    RELEASE: "Quarantine release",
+    SUPPLIER_RETURN: "Supplier return",
+    WRITE_OFF: "Write-off",
+  };
+  return labels[actionType] ?? actionType.replaceAll("_", " ");
+}
+
+function stockActionTitle(actionType: StockActionType) {
+  return ({
+    MANUAL_RECEIPT: "Add stock",
+    QUARANTINE: "Quarantine stock",
+    RELEASE: "Release quarantined stock",
+    SUPPLIER_RETURN: "Return stock to supplier",
+    WRITE_OFF: "Write off stock",
+  })[actionType];
+}
+
+function stockActionSubtitle(actionType: StockActionType) {
+  return ({
+    MANUAL_RECEIPT: "Add items with a unit cost. The item’s purchase account is used automatically, and its value updates the moving weighted average.",
+    QUARANTINE: "Move available units into quarantine without changing their value.",
+    RELEASE: "Move quarantined units back into available stock without changing their value.",
+    SUPPLIER_RETURN: "Remove stock at its current average cost. The value posts to Supplier Returns Clearing until the vendor credit is entered.",
+    WRITE_OFF: "Remove damaged or expired stock at its current average cost and charge Inventory Loss / Damaged Goods.",
+  })[actionType];
+}
+
+function stockActionSubmitLabel(actionType: StockActionType) {
+  return ({
+    MANUAL_RECEIPT: "Add stock",
+    QUARANTINE: "Quarantine stock",
+    RELEASE: "Release stock",
+    SUPPLIER_RETURN: "Record supplier return",
+    WRITE_OFF: "Write off stock",
+  })[actionType];
 }
 
 function ShopWelcome({ onCreate }: { onCreate: () => void }) {
@@ -502,6 +651,7 @@ function Dashboard({ data, counts, navigate, openModal }: {
         <div className="shortcut-list">{shortcuts.map((shortcut) => <button key={shortcut.kind} className="shortcut" onClick={() => openModal(shortcut.kind)}><span className={`shortcut-icon ${shortcut.kind}`}><Icon name={shortcut.icon} size={18} /></span><span className="shortcut-copy"><strong>{shortcut.label}</strong><small>{shortcut.detail}</small></span><Icon name="arrow" size={16} /></button>)}</div>
       </div>
     </section>
+    <DashboardStockOverview inventory={data.inventory} navigate={navigate} />
     <section className="dashboard-grid bottom-grid">
       <div className="panel activity-panel"><div className="panel-heading"><div><h3>Recent activity</h3><p>The latest changes across your shop</p></div><button className="text-button" onClick={() => navigate("orders")}>View purchasing <Icon name="arrow" size={14} /></button></div>
         {recent.length === 0 ? <EmptyInline title="A clean slate" detail="Your purchases and bills will appear here as you go." /> : <div className="activity-list">{recent.map((row) => <div className="activity-row" key={`${row._kind}-${row.id}`}><span className={`activity-icon ${row._kind === "Bill" ? "activity-bill" : row._kind === "Purchase order" ? "activity-order" : "activity-stock"}`}><Icon name={row._kind === "Bill" ? "receipt" : row._kind === "Purchase order" ? "cart" : "receive"} size={16} /></span><div className="activity-main"><strong>{text(row._label)}</strong><small>{row._kind} · {vendorName(data.vendors, row.vendor_id)}</small></div><Status status={row.status} /><span className="activity-amount">{row._amount == null ? dateLabel(row._date) : money(row._amount)}</span></div>)}</div>}
@@ -513,6 +663,41 @@ function Dashboard({ data, counts, navigate, openModal }: {
     </section>
     <div className="dashboard-footer"><span>Built for thoughtful shopkeeping.</span><span>{text(data.shops[0]?.default_currency, "INR")} · Your data stays in your workspace</span></div>
   </>;
+}
+
+function DashboardStockOverview({ inventory, navigate }: { inventory: Row[]; navigate: (screen: Screen) => void }) {
+  const stockedItems = inventory.filter((row) => Number(row.on_hand) > 0).length;
+  const quarantinedItems = inventory.filter((row) => Number(row.quarantined) > 0).length;
+  const totalValue = inventory.reduce((sum, row) => sum + Number(row.stock_value ?? 0), 0);
+  const rows = [...inventory].sort((left, right) =>
+    String(left.name ?? "").localeCompare(String(right.name ?? ""))
+  ).slice(0, 5);
+  return <section className="panel stock-overview-panel">
+    <div className="panel-heading">
+      <div><h3>Stock management overview</h3><p>Current quantities and moving weighted-average valuation</p></div>
+      <div className="stock-overview-actions">
+        <button className="text-button" onClick={() => navigate("stock-add")}><Icon name="plus" size={14} />Add stock</button>
+        <button className="text-button" onClick={() => navigate("inventory")}>View inventory <Icon name="arrow" size={14} /></button>
+      </div>
+    </div>
+    <div className="metric-grid stock-overview-metrics">
+      <Metric icon="box" label="Inventory value" amount={money(totalValue)} detail="Current stock value" tone="green" onClick={() => navigate("inventory")} />
+      <Metric icon="box" label="Catalog items" amount={String(inventory.length)} detail="Items tracked in stock" tone="blue" onClick={() => navigate("inventory")} />
+      <Metric icon="check" label="Items with stock" amount={String(stockedItems)} detail="Positive on-hand quantity" tone="green" onClick={() => navigate("inventory")} />
+      <Metric icon="clock" label="Quarantined items" amount={String(quarantinedItems)} detail="Items awaiting inspection" tone="peach" onClick={() => navigate("stock-quarantine")} />
+    </div>
+    <div className="stock-overview-table-heading"><strong>Inventory snapshot</strong><span>Showing {rows.length} of {inventory.length} items</span></div>
+    {rows.length ? <Table columns={["Item", "Unit", "On hand", "Quarantined", "Available", "Stock value"]}>
+      {rows.map((row) => <tr key={row.item_id}>
+        <td><strong>{value(row, "name")}</strong><small className="table-secondary">{value(row, "sku")}</small></td>
+        <td>{value(row, "unit_abbreviation")}</td>
+        <td className="amount-cell">{quantityLabel(row.on_hand)}</td>
+        <td className="amount-cell">{quantityLabel(row.quarantined)}</td>
+        <td className="amount-cell balance-cell">{quantityLabel(row.available)}</td>
+        <td className="amount-cell">{money(row.stock_value)}</td>
+      </tr>)}
+    </Table> : <EmptyInline title="No inventory yet" detail="Add stock manually or receive catalog items from a vendor bill." />}
+  </section>;
 }
 
 function Metric({ icon, label, amount, detail, tone, onClick }: { icon: string; label: string; amount: string; detail: string; tone: string; onClick: () => void }) {
@@ -528,7 +713,7 @@ function ItemsPage({ data, archivedItems, search, onView, onEdit, onDelete, onRe
   const source = view === "active" ? data.items : archivedItems;
   const rows = source.filter((item) => `${item.name} ${item.sku ?? ""} ${item.type}`.toLowerCase().includes(search.toLowerCase()));
   const isArchived = view === "archived";
-  return <><div className="summary-strip"><span><strong>{data.items.length}</strong> active items</span><span><strong>{archivedItems.length}</strong> archived items</span><span className="strip-note">GOODS only · Inventory tracking is automatic</span></div>
+  return <>  <div className="summary-strip"><span><strong>{data.items.length}</strong> active items</span><span><strong>{archivedItems.length}</strong> archived items</span><span className="strip-note">Opening stock and vendor bill receipts update inventory</span></div>
     <div className="item-view-tabs" role="tablist" aria-label="Item status">
       <button type="button" role="tab" aria-selected={!isArchived} className={!isArchived ? "item-view-tab item-view-tab-active" : "item-view-tab"} onClick={() => setView("active")}>Active <small>{data.items.length}</small></button>
       <button type="button" role="tab" aria-selected={isArchived} className={isArchived ? "item-view-tab item-view-tab-active" : "item-view-tab"} onClick={() => setView("archived")}>Archived <small>{archivedItems.length}</small></button>
@@ -536,6 +721,424 @@ function ItemsPage({ data, archivedItems, search, onView, onEdit, onDelete, onRe
     <section className="panel table-panel"><PanelTitle title={isArchived ? "Archived items" : "Goods catalog"} detail={isArchived ? "Restore archived items to return them to the active catalog." : "Items available for purchase documents"} count={rows.length} /><Table columns={["Item", "SKU", "Category", "Unit", "Purchase cost", "Status", "Actions"]} empty={rows.length === 0 ? isArchived ? "No archived items." : "No items yet. Add a goods item to begin your catalog." : undefined}>
       {rows.map((item) => <RecordRow key={item.id} row={item} title={isArchived ? "Archived item" : "Item"} onOpen={onView}><td><div className="product-cell"><span className="product-thumb"><Icon name="box" size={19} /></span><div><strong>{value(item, "name")}</strong><small>{value(item, "item_type", "SINGLE_ITEM").replaceAll("_", " ")}</small></div></div></td><td className="mono">{value(item, "sku")}</td><td>{text(data.categories.find((row) => Number(row.id) === Number(item.category_id))?.name)}</td><td>{text(data.units.find((row) => Number(row.id) === Number(item.unit_id))?.abbreviation)}</td><td className="amount-cell">{item.purchase_info_enabled ? money(item.cost_price) : "—"}</td><td><span className={`status ${isArchived ? "status-muted" : "status-success"}`}><i />{isArchived ? "Archived" : "Active"}</span></td><td><RowActions>{isArchived ? <button onClick={() => onRestore(Number(item.id))}>Unarchive</button> : <><button onClick={() => onEdit(item)}>Edit</button><button className="danger-action" onClick={() => onDelete(item)}>Archive</button></>}</RowActions></td></RecordRow>)}
     </Table></section></>;
+}
+
+function InventoryPage({ inventory, search }: { inventory: Row[]; search: string }) {
+  const query = search.toLowerCase();
+  const rows = inventory.filter((row) => `${row.name} ${row.sku ?? ""}`.toLowerCase().includes(query));
+  const stockedItems = inventory.filter((row) => Number(row.on_hand) > 0).length;
+  const quarantinedItems = inventory.filter((row) => Number(row.quarantined) > 0).length;
+  const totalValue = inventory.reduce((sum, row) => sum + Number(row.stock_value ?? 0), 0);
+  return <>
+    <div className="summary-strip"><span><strong>{inventory.length}</strong> catalog items</span><span><strong>{stockedItems}</strong> with stock</span><span><strong>{quarantinedItems}</strong> with quarantined stock</span><span><strong>{money(totalValue)}</strong> inventory value</span></div>
+    <div className="info-banner"><span className="info-banner-icon"><Icon name="box" /></span><span><strong>Available stock = on hand − quarantined.</strong><small>Stock movements use moving weighted-average cost. Receipts can come from vendor bills or manual additions.</small></span></div>
+    <section className="panel table-panel"><PanelTitle title="Shop inventory" detail="Physical quantity and moving weighted-average valuation" count={rows.length} /><Table columns={["Item", "SKU", "Unit", "On hand", "Quarantined", "Available", "Avg. cost", "Stock value", "Opening stock"]} empty={rows.length === 0 ? "No inventory items match this search." : undefined}>
+      {rows.map((row) => <tr key={row.item_id}>
+        <td><div className="product-cell"><span className="product-thumb"><Icon name="box" size={19} /></span><strong>{value(row, "name")}</strong></div></td>
+        <td className="mono">{value(row, "sku")}</td><td>{value(row, "unit_abbreviation")}</td>
+        <td className="amount-cell">{quantityLabel(row.on_hand)}</td><td className="amount-cell">{quantityLabel(row.quarantined)}</td>
+        <td className="amount-cell balance-cell">{quantityLabel(row.available)}</td>
+        <td className="amount-cell">{money(row.average_unit_cost)}</td><td className="amount-cell">{money(row.stock_value)}</td>
+        <td><span className={`status ${row.opening_balance_allowed ? "status-muted" : "status-success"}`}><i />{row.opening_balance_allowed ? "Available" : "Locked"}</span></td>
+      </tr>)}
+    </Table></section>
+  </>;
+}
+
+function StockAddPage({ actions, inventory, vendors, bills, search, onAddManually, onReceiveBill, onVoid }: {
+  actions: Row[];
+  inventory: Row[];
+  vendors: Row[];
+  bills: Row[];
+  search: string;
+  onAddManually: () => void;
+  onReceiveBill: (bill: Row) => void;
+  onVoid: (id: number) => void;
+}) {
+  const [tab, setTab] = useState<"MANUAL" | "BILLS">("MANUAL");
+  const eligibleBills = bills.filter((bill) =>
+    !["DRAFT", "VOID"].includes(activeStatus(bill.status))
+    && (Array.isArray(bill.lines) ? bill.lines as Row[] : []).some((line) =>
+      line.item_id != null && Number(line.remaining_quantity ?? line.quantity) > 0)
+  );
+  const rows = eligibleBills.filter((bill) => {
+    const lines = Array.isArray(bill.lines) ? bill.lines as Row[] : [];
+    const itemText = lines.filter((line) =>
+      line.item_id != null && Number(line.remaining_quantity ?? line.quantity) > 0
+    ).map((line) => value(
+      inventory.find((item) => Number(item.item_id) === Number(line.item_id)) ?? {},
+      "name",
+      "Catalog item",
+    )).join(" ");
+    return `${bill.bill_number ?? ""} ${vendorName(vendors, bill.vendor_id)} ${bill.status ?? ""} ${itemText}`
+      .toLowerCase().includes(search.toLowerCase());
+  });
+  return <>
+    <div className="item-view-tabs" role="tablist" aria-label="Add stock method">
+      <button className={`item-view-tab ${tab === "MANUAL" ? "item-view-tab-active" : ""}`} type="button" role="tab" aria-selected={tab === "MANUAL"} onClick={() => setTab("MANUAL")}>Manual</button>
+      <button className={`item-view-tab ${tab === "BILLS" ? "item-view-tab-active" : ""}`} type="button" role="tab" aria-selected={tab === "BILLS"} onClick={() => setTab("BILLS")}>From bills <small>{eligibleBills.length}</small></button>
+    </div>
+    {tab === "MANUAL" ? <>
+      <div className="master-data-heading">
+        <div><h3>Manual stock addition</h3><p>Add stock directly with a quantity and unit cost.</p></div>
+        <button className="button button-primary" onClick={onAddManually}><Icon name="plus" size={16} />Add stock</button>
+      </div>
+      <StockActionPage actionType="MANUAL_RECEIPT" actions={actions} inventory={inventory} vendors={vendors} bills={bills} search={search} onVoid={onVoid} />
+    </> : <section className="panel table-panel">
+      <PanelTitle title="Bills ready to receive" detail="Receive remaining catalog-item quantities from a vendor bill" count={rows.length} />
+      <Table columns={["Bill", "Vendor", "Bill date", "Remaining items", "Bill total", ""]} empty={rows.length === 0 ? "No eligible bills with unreceived catalog items match this search." : undefined}>
+        {rows.map((bill) => {
+          const lines = (Array.isArray(bill.lines) ? bill.lines as Row[] : []).filter((line) =>
+            line.item_id != null && Number(line.remaining_quantity ?? line.quantity) > 0
+          );
+          return <tr key={bill.id}>
+            <td><strong className="table-primary">{value(bill, "bill_number")}</strong></td>
+            <td>{vendorName(vendors, bill.vendor_id)}</td>
+            <td>{dateLabel(bill.bill_date)}</td>
+            <td>{lines.length} {lines.length === 1 ? "line" : "lines"}</td>
+            <td className="amount-cell">{money(bill.total)}</td>
+            <td><RowActions><button onClick={() => onReceiveBill(bill)}>Receive stock</button></RowActions></td>
+          </tr>;
+        })}
+      </Table>
+    </section>}
+  </>;
+}
+
+function StockActionPage({ actionType, actions, inventory, vendors, bills, search, onVoid }: {
+  actionType: StockActionType;
+  actions: Row[];
+  inventory: Row[];
+  vendors: Row[];
+  bills: Row[];
+  search: string;
+  onVoid: (id: number) => void;
+}) {
+  const rows = actions.filter((action) => {
+    if (action.action_type !== actionType) return false;
+    const lines = Array.isArray(action.lines) ? action.lines as Row[] : [];
+    const lineText = lines.map((line) => itemName(inventory, line.item_id)).join(" ");
+    const vendor = vendors.find((row) => Number(row.id) === Number(action.vendor_id));
+    const bill = bills.find((row) => Number(row.id) === Number(action.bill_id));
+    return `${action.action_number ?? ""} ${action.reason ?? ""} ${lineText} ${vendor?.name ?? ""} ${bill?.bill_number ?? ""}`
+      .toLowerCase().includes(search.toLowerCase());
+  });
+  return <>
+    <div className="summary-strip"><span><strong>{rows.length}</strong> {stockActionLabel(actionType).toLowerCase()} actions</span><span className="strip-note">Reason is optional; stock quantities and accounting are still recorded.</span></div>
+    <section className="panel table-panel">
+      <PanelTitle title={`${stockActionLabel(actionType)} history`} detail={stockActionSubtitle(actionType)} count={rows.length} />
+      <Table columns={["Action", "Date", "Details", "Value", "Status", ""]} empty={rows.length === 0 ? `No ${stockActionLabel(actionType).toLowerCase()} actions match this search.` : undefined}>
+        {rows.map((action) => {
+          const lines = Array.isArray(action.lines) ? action.lines as Row[] : [];
+          const detail = lines.map((line) => `${quantityLabel(line.quantity)} × ${itemName(inventory, line.item_id)}`).join(", ");
+          const vendor = vendors.find((row) => Number(row.id) === Number(action.vendor_id));
+          const bill = bills.find((row) => Number(row.id) === Number(action.bill_id));
+          const relatedDocument = [vendor ? value(vendor, "name") : "", bill ? `Bill ${value(bill, "bill_number")}` : ""].filter(Boolean).join(" · ");
+          const amount = lines.reduce((sum, line) => sum + Number(line.value_amount ?? 0), 0);
+          const voided = Boolean(action.voided_at);
+          return <tr key={action.id}>
+            <td><strong>{value(action, "action_number")}</strong><small className="stock-history-kind">{stockActionLabel(value(action, "action_type"))}</small></td>
+            <td>{dateLabel(action.action_date)}</td>
+            <td><strong>{value(action, "reason", "No reason provided")}</strong><small className="stock-history-kind">{[detail, relatedDocument].filter(Boolean).join(" · ") || "—"}</small></td>
+            <td className="amount-cell">{amount ? money(amount) : "—"}</td>
+            <td><Status status={voided ? "VOID" : "POSTED"} /></td>
+            <td>{!voided && <button className="text-button danger-text-button" onClick={() => onVoid(Number(action.id))}>Void</button>}</td>
+          </tr>;
+        })}
+      </Table>
+    </section>
+  </>;
+}
+
+function InventoryOpeningForm({ inventory, busy, onSubmit }: { inventory: Row[]; busy: boolean; onSubmit: (lines: { item_id: number; quantity: number; quarantined_quantity: number; unit_cost: number }[]) => void }) {
+  const eligibleItems = inventory.filter((row) => row.opening_balance_allowed);
+  const [quantities, setQuantities] = useState<Record<number, { quantity: string; quarantined: string; unit_cost: string }>>({});
+  const [formError, setFormError] = useState("");
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    let validationError = "";
+    const lines = eligibleItems.flatMap((item) => {
+      const values = quantities[Number(item.item_id)] ?? { quantity: "", quarantined: "", unit_cost: "" };
+      const quantity = Number(values.quantity) || 0;
+      const quarantined = Number(values.quarantined) || 0;
+      const unitCost = Number(values.unit_cost);
+      if (quantity === 0) return [];
+      if (quarantined > quantity) {
+        validationError = `Quarantined quantity cannot exceed on hand for ${value(item, "name")}.`;
+        return [];
+      }
+      if (!Number.isFinite(unitCost) || unitCost < 0) {
+        validationError = `Enter a valid unit cost for ${value(item, "name")}.`;
+        return [];
+      }
+      return [{ item_id: Number(item.item_id), quantity, quarantined_quantity: quarantined, unit_cost: unitCost }];
+    });
+    if (validationError) {
+      setFormError(validationError);
+      return;
+    }
+    if (!lines.length) {
+      setFormError("Enter an on-hand quantity for at least one item.");
+      return;
+    }
+    setFormError("");
+    onSubmit(lines);
+  };
+  return <form className="form-body" onSubmit={submit}>
+    <p className="form-note">Opening stock can be recorded once per item, before any stock activity. Enter the starting unit cost for weighted-average valuation.</p>
+    {eligibleItems.length ? <div className="inventory-entry-list">
+      <div className="inventory-entry-heading inventory-opening-heading"><span>Item</span><span>On hand</span><span>Quarantined</span><span>Unit cost</span></div>
+      {eligibleItems.map((item) => {
+        const itemId = Number(item.item_id);
+        const values = quantities[itemId] ?? { quantity: "", quarantined: "", unit_cost: "" };
+        return <div className="inventory-entry-row inventory-opening-row" key={itemId}>
+          <div><strong>{value(item, "name")}</strong><small>{value(item, "unit_abbreviation")}</small></div>
+          <Field label="On hand"><input aria-label={`${value(item, "name")} on hand`} type="number" min="0" step="0.0001" value={values.quantity} onChange={(event) => {
+            setFormError("");
+            setQuantities((previous) => ({ ...previous, [itemId]: { ...values, quantity: event.target.value } }));
+          }} /></Field>
+          <Field label="Quarantined"><input aria-label={`${value(item, "name")} quarantined`} type="number" min="0" max={Number(values.quantity) || undefined} step="0.0001" value={values.quarantined} onChange={(event) => {
+            setFormError("");
+            setQuantities((previous) => ({ ...previous, [itemId]: { ...values, quarantined: event.target.value } }));
+          }} /></Field>
+          <Field label="Unit cost"><input aria-label={`${value(item, "name")} unit cost`} type="number" min="0" step="0.0001" value={values.unit_cost} onChange={(event) => {
+            setFormError("");
+            setQuantities((previous) => ({ ...previous, [itemId]: { ...values, unit_cost: event.target.value } }));
+          }} /></Field>
+        </div>;
+      })}
+    </div> : <EmptyInline title="No items eligible for opening stock" detail="Opening stock is available only before an item has any inventory activity." />}
+    {formError && <div className="alert alert-error"><span>{formError}</span></div>}
+    <FormFooter busy={busy} submit="Record opening stock" note="Each entered item is recorded once." disabled={!eligibleItems.length} />
+  </form>;
+}
+
+type StockActionLineForm = { item_id: string; quantity: string; quarantined_quantity: string; unit_cost: string; from_quarantine: boolean };
+
+function InventoryActionForm({ actionType, data, shopId, busy, onSubmit, onCreateItem, onRefresh }: {
+  actionType: StockActionType;
+  data: DataSet;
+  shopId: number;
+  busy: boolean;
+  onRefresh: () => Promise<void>;
+  onCreateItem: (label: string, action: () => Promise<unknown>) => Promise<unknown>;
+  onSubmit: (payload: {
+    action_type: StockActionType;
+    action_date: string;
+    reason: string;
+    vendor_id?: number;
+    bill_id?: number;
+    lines: { item_id: number; quantity: number; quarantined_quantity?: number; unit_cost?: number; from_quarantine?: boolean }[];
+  }) => void;
+}) {
+  const [actionDate, setActionDate] = useState(today());
+  const [reason, setReason] = useState("");
+  const [vendorId, setVendorId] = useState("");
+  const [billId, setBillId] = useState("");
+  const [creatingItem, setCreatingItem] = useState(false);
+  const [lines, setLines] = useState<StockActionLineForm[]>([{
+    item_id: "", quantity: "", quarantined_quantity: "", unit_cost: "", from_quarantine: false,
+  }]);
+  const [formError, setFormError] = useState("");
+  const manual = actionType === "MANUAL_RECEIPT";
+  const returning = actionType === "SUPPLIER_RETURN";
+  const inventory = data.inventory;
+  const vendors = data.vendors;
+  const bills = data.bills;
+  const billOptions = bills.filter((bill) =>
+    Number(bill.vendor_id) === Number(vendorId) && !["DRAFT", "VOID"].includes(activeStatus(bill.status))
+  );
+  const updateLine = (index: number, patch: Partial<StockActionLineForm>) => {
+    setFormError("");
+    setLines((previous) => previous.map((line, lineIndex) =>
+      lineIndex === index ? { ...line, ...patch } : line
+    ));
+  };
+  const selectItem = (index: number, itemId: string) => {
+    const catalogItem = data.items.find((item) => Number(item.id) === Number(itemId));
+    const currentStock = inventory.find((item) => Number(item.item_id) === Number(itemId));
+    updateLine(index, {
+      item_id: itemId,
+      ...(manual ? {
+        unit_cost: catalogItem?.cost_price != null
+          ? String(catalogItem.cost_price)
+          : Number(currentStock?.average_unit_cost) > 0 ? String(currentStock?.average_unit_cost) : "",
+      } : {}),
+    });
+  };
+  const handleCreatedItem = (result: unknown) => {
+    const createdItem = result && typeof result === "object" && "id" in result ? result : null;
+    const itemId = createdItem ? Number(createdItem.id) : NaN;
+    const createdCost = createdItem && "cost_price" in createdItem && createdItem.cost_price != null
+      ? String(createdItem.cost_price) : "";
+    if (!Number.isFinite(itemId) || itemId <= 0) {
+      setFormError("The item was created, but could not be selected. Choose it from the item list.");
+      return;
+    }
+    setLines((previous) => {
+      const emptyIndex = previous.findIndex((line) => !line.item_id);
+      if (emptyIndex < 0) {
+        return [...previous, {
+          item_id: String(itemId), quantity: "", quarantined_quantity: "", unit_cost: createdCost, from_quarantine: false,
+        }];
+      }
+      return previous.map((line, index) => index === emptyIndex
+        ? { ...line, item_id: String(itemId), unit_cost: createdCost } : line);
+    });
+    setCreatingItem(false);
+  };
+  const submitNewItem = (label: string, action: () => Promise<unknown>) => {
+    void onCreateItem(label, action).then(handleCreatedItem);
+  };
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const cleanLines = lines.filter((line) => line.item_id && Number(line.quantity) > 0);
+    if (!cleanLines.length) {
+      setFormError("Select an item and enter a quantity greater than zero.");
+      return;
+    }
+    const itemIds = cleanLines.map((line) => Number(line.item_id));
+    if (new Set(itemIds).size !== itemIds.length) {
+      setFormError("Each item can be listed only once per stock action.");
+      return;
+    }
+    for (const line of cleanLines) {
+      const quantity = Number(line.quantity);
+      if (manual && (!line.unit_cost || !Number.isFinite(Number(line.unit_cost)) || Number(line.unit_cost) < 0)) {
+        setFormError("Enter a valid unit cost for every added item.");
+        return;
+      }
+      const quarantined = Number(line.quarantined_quantity) || 0;
+      if (quarantined > quantity) {
+        setFormError("Quarantined quantity cannot exceed the added quantity.");
+        return;
+      }
+    }
+    if (returning && !vendorId) {
+      setFormError("Choose the supplier receiving the returned stock.");
+      return;
+    }
+    setFormError("");
+    onSubmit({
+      action_type: actionType,
+      action_date: actionDate,
+      ...(reason.trim() ? { reason: reason.trim() } : {}),
+      ...(returning ? {
+        vendor_id: Number(vendorId),
+        ...(billId ? { bill_id: Number(billId) } : {}),
+      } : {}),
+      lines: cleanLines.map((line) => ({
+        item_id: Number(line.item_id),
+        quantity: Number(line.quantity),
+        ...(manual ? {
+          quarantined_quantity: Number(line.quarantined_quantity) || 0,
+          unit_cost: Number(line.unit_cost),
+        } : {}),
+        ...((returning || actionType === "WRITE_OFF") ? { from_quarantine: line.from_quarantine } : {}),
+      })),
+    });
+  };
+  return <>
+    <form className="form-body" onSubmit={submit}>
+    <p className="form-note">{stockActionSubtitle(actionType)}</p>
+    <div className="form-grid">
+      <Field label="Action date" required><input required type="date" value={actionDate} onChange={(event) => setActionDate(event.target.value)} /></Field>
+      {returning && <>
+        <Field label="Supplier" required><select required value={vendorId} onChange={(event) => { setVendorId(event.target.value); setBillId(""); }}><option value="">Choose supplier</option>{vendors.map((vendor) => <option key={vendor.id} value={vendor.id}>{value(vendor, "name")}</option>)}</select></Field>
+        <Field label="Linked bill (optional)"><select value={billId} onChange={(event) => setBillId(event.target.value)}><option value="">Not linked to a bill</option>{billOptions.map((bill) => <option key={bill.id} value={bill.id}>{value(bill, "bill_number")} · {dateLabel(bill.bill_date)}</option>)}</select></Field>
+      </>}
+      <Field label="Reason (optional)" wide><input maxLength={250} value={reason} onChange={(event) => setReason(event.target.value)} placeholder="Add context for this stock action" /></Field>
+    </div>
+    {manual && <div className="stock-create-item-row"><span>Item not listed?</span><button className="text-button" type="button" onClick={() => setCreatingItem(true)}><Icon name="plus" size={14} /> Create new item</button></div>}
+    <div className="stock-action-line-list">
+      {lines.map((line, index) => <div className="stock-action-line" key={index}>
+        <Field label="Item" required><select required value={line.item_id} onChange={(event) => selectItem(index, event.target.value)}><option value="">Choose item</option>{inventory.map((item) => <option key={item.item_id} value={item.item_id}>{value(item, "name")} · available {quantityLabel(item.available)} / quarantined {quantityLabel(item.quarantined)}</option>)}</select></Field>
+        <Field label={manual ? "Quantity to add" : "Quantity"} required><input required type="number" min="0.0001" step="0.0001" value={line.quantity} onChange={(event) => updateLine(index, { quantity: event.target.value })} /></Field>
+        {manual && <>
+          <Field label="Unit cost" required><input required type="number" min="0" step="0.0001" value={line.unit_cost} onChange={(event) => updateLine(index, { unit_cost: event.target.value })} /></Field>
+          <Field label="Quarantined quantity"><input type="number" min="0" max={Number(line.quantity) || undefined} step="0.0001" value={line.quarantined_quantity} onChange={(event) => updateLine(index, { quarantined_quantity: event.target.value })} /></Field>
+        </>}
+        {(returning || actionType === "WRITE_OFF") && <label className="stock-quarantine-toggle"><input type="checkbox" checked={line.from_quarantine} onChange={(event) => updateLine(index, { from_quarantine: event.target.checked })} />Take from quarantined stock</label>}
+        {lines.length > 1 && <button className="icon-btn stock-line-remove" type="button" aria-label="Remove item line" onClick={() => setLines((previous) => previous.filter((_, lineIndex) => lineIndex !== index))}><Icon name="close" size={16} /></button>}
+      </div>)}
+    </div>
+    <button className="text-button stock-add-line" type="button" onClick={() => setLines((previous) => [...previous, { item_id: "", quantity: "", quarantined_quantity: "", unit_cost: "", from_quarantine: false }])}><Icon name="plus" size={14} /> Add another item</button>
+    {formError && <div className="alert alert-error"><span>{formError}</span></div>}
+      <FormFooter busy={busy} submit={stockActionSubmitLabel(actionType)} />
+    </form>
+    {creatingItem && <Modal title="Create a catalog item" subtitle="Add the item details, then it will be selected for this stock entry." onClose={() => setCreatingItem(false)}>
+      <WorkspaceForm kind="item" data={data} shopId={shopId} busy={busy} initialBill={null} initialAdvance={null} initialMaster={null} initialItem={null} initialDocument={null} onRefresh={onRefresh} onSubmit={submitNewItem} />
+    </Modal>}
+  </>;
+}
+
+function BillInventoryReceiptForm({ bill, items, units, busy, onSubmit }: { bill: Row; items: Row[]; units: Row[]; busy: boolean; onSubmit: (payload: { receipt_date: string; lines: { bill_item_id: number; quantity_received: number; quarantined_quantity: number }[] }) => void }) {
+  const billLines = Array.isArray(bill.lines) ? bill.lines as Row[] : [];
+  const eligibleLines = billLines.filter((line) => line.item_id != null && Number(line.remaining_quantity ?? line.quantity) > 0);
+  const [quantities, setQuantities] = useState<Record<number, { quantity: string; quarantined: string }>>({});
+  const [formError, setFormError] = useState("");
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    let validationError = "";
+    const lines = eligibleLines.flatMap((line) => {
+      const lineId = Number(line.id);
+      const values = quantities[lineId] ?? { quantity: "", quarantined: "" };
+      const quantity = Number(values.quantity) || 0;
+      const quarantined = Number(values.quarantined) || 0;
+      if (quantity === 0) return [];
+      const remaining = Number(line.remaining_quantity ?? line.quantity);
+      if (quantity > remaining) {
+        validationError = `Quantity received cannot exceed the remaining ${quantityLabel(remaining)} for ${billItemName(line, items)}.`;
+        return [];
+      }
+      if (quarantined > quantity) {
+        validationError = `Quarantined quantity cannot exceed the received quantity for ${billItemName(line, items)}.`;
+        return [];
+      }
+      return [{ bill_item_id: lineId, quantity_received: quantity, quarantined_quantity: quarantined }];
+    });
+    if (validationError) {
+      setFormError(validationError);
+      return;
+    }
+    if (!lines.length) {
+      setFormError("Enter a received quantity for at least one bill item.");
+      return;
+    }
+    setFormError("");
+    onSubmit({ receipt_date: today(), lines });
+  };
+  return <form className="form-body" onSubmit={submit}>
+    <p className="form-note">Receiving stock is separate from bill payment. Account-only lines and non-catalog items cannot be received.</p>
+    {eligibleLines.length ? <div className="inventory-entry-list">
+      <div className="inventory-entry-heading inventory-receipt-heading"><span>Bill item · remaining</span><span>Received</span><span>Quarantined</span></div>
+      {eligibleLines.map((line) => {
+        const lineId = Number(line.id);
+        const values = quantities[lineId] ?? { quantity: "", quarantined: "" };
+        const remaining = Number(line.remaining_quantity ?? line.quantity);
+        const itemName = billItemName(line, items);
+        const item = items.find((candidate) => Number(candidate.id) === Number(line.item_id));
+        const unit = units.find((candidate) => Number(candidate.id) === Number(item?.unit_id));
+        return <div className="inventory-entry-row" key={lineId}>
+          <div><strong>{itemName}</strong><small>{quantityLabel(remaining)} {value(unit ?? {}, "abbreviation")} remaining</small></div>
+          <Field label="Received"><input aria-label={`${itemName} quantity received`} type="number" min="0" max={remaining} step="0.0001" value={values.quantity} onChange={(event) => {
+            setFormError("");
+            setQuantities((previous) => ({ ...previous, [lineId]: { ...values, quantity: event.target.value } }));
+          }} /></Field>
+          <Field label="Quarantined"><input aria-label={`${itemName} quarantined quantity`} type="number" min="0" max={Number(values.quantity) || undefined} step="0.0001" value={values.quarantined} onChange={(event) => {
+            setFormError("");
+            setQuantities((previous) => ({ ...previous, [lineId]: { ...values, quarantined: event.target.value } }));
+          }} /></Field>
+        </div>;
+      })}
+    </div> : <EmptyInline title="No bill items remain to receive" detail="All catalog-linked bill quantities have already been received." />}
+    {formError && <div className="alert alert-error"><span>{formError}</span></div>}
+    <FormFooter busy={busy} submit="Post stock receipt" note="This records physical stock only, not a payment." disabled={!eligibleLines.length} />
+  </form>;
+}
+
+function billItemName(line: Row, items: Row[]) {
+  return value(items.find((item) => Number(item.id) === Number(line.item_id)) ?? {}, "name", "Catalog item");
 }
 
 function OrdersPage({ data, search, onView, onEdit, onSend, onCancel }: { data: DataSet; search: string; onView: (title: string, row: Row) => void; onEdit: (row: Row) => void; onSend: (id: number) => void; onCancel: (id: number) => void }) {
@@ -554,20 +1157,125 @@ function ReceivesPage({ data, search, onView, onEdit, onPost, onCancel }: { data
     </Table></section></>;
 }
 
-function BillsPage({ data, search, onView, onEdit, onOpen, onVoid, onPay, onApplyCredit }: { data: DataSet; search: string; onView: (title: string, row: Row) => void; onEdit: (row: Row) => void; onOpen: (id: number) => void; onVoid: (id: number) => void; onPay: (bill: Row) => void; onApplyCredit: (bill: Row) => void }) {
+function BillsPage({ data, search, onView, onEdit, onOpen, onVoid, onPay, onApplyCredit, onReceiveStock }: { data: DataSet; search: string; onView: (title: string, row: Row) => void; onEdit: (row: Row) => void; onOpen: (id: number) => void; onVoid: (id: number) => void; onPay: (bill: Row) => void; onApplyCredit: (bill: Row) => void; onReceiveStock: (bill: Row) => void }) {
   const rows = data.bills.filter((row) => `${row.bill_number} ${vendorName(data.vendors, row.vendor_id)} ${row.status}`.toLowerCase().includes(search.toLowerCase()));
+  const canReceiveStock = (bill: Row) => !["DRAFT", "VOID"].includes(activeStatus(bill.status))
+    && (Array.isArray(bill.lines) ? bill.lines as Row[] : []).some((line) =>
+      line.item_id != null && Number(line.remaining_quantity ?? line.quantity) > 0);
   return <><div className="summary-strip"><span><strong>{data.bills.length}</strong> bills</span><span><strong>{data.bills.filter((row) => row.status === "DRAFT").length}</strong> drafts</span><span><strong>{rows.filter((row) => Number(row.balance_due) > 0 && !["DRAFT", "VOID"].includes(activeStatus(row.status))).length}</strong> with balance due</span><span className="strip-note">Open a bill to post payable entries</span></div>
     <section className="panel table-panel"><PanelTitle title="Vendor bills" detail="Open bills, review balances, and settle with payment or credits" count={rows.length} /><Table columns={["Bill", "Vendor", "Bill date", "Due date", "Total", "Balance due", "Status", "Actions"]} empty={rows.length === 0 ? "No bills recorded yet." : undefined}>
-      {rows.map((row) => <RecordRow key={row.id} row={row} title="Vendor bill" onOpen={onView}><td><strong className="table-primary">{value(row, "bill_number")}</strong><small className="table-secondary">{row.purchase_order_id == null ? "No purchase order" : `PO #${text(row.purchase_order_id)}`}</small></td><td>{vendorName(data.vendors, row.vendor_id)}</td><td>{dateLabel(row.bill_date)}</td><td>{dateLabel(row.due_date)}</td><td className="amount-cell">{money(row.total)}</td><td className="amount-cell balance-cell">{money(row.balance_due)}</td><td><Status status={row.status} /></td><td><RowActions>{row.status === "DRAFT" && <><button onClick={() => onEdit(row)}>Edit</button><button onClick={() => onOpen(Number(row.id))}>Open bill</button></>}{["OPEN", "PARTIALLY_PAID"].includes(activeStatus(row.status)) && <button onClick={() => onPay(row)}>Record payment</button>}{["OPEN", "PARTIALLY_PAID"].includes(activeStatus(row.status)) && data.credits.some((credit) => Number(credit.vendor_id) === Number(row.vendor_id) && ["OPEN", "PARTIALLY_APPLIED"].includes(activeStatus(credit.status)) && Number(credit.credits_remaining) > 0) && <button onClick={() => onApplyCredit(row)}>Apply credit</button>}{!["VOID", "DRAFT"].includes(activeStatus(row.status)) && !hasPaidPayment(row) && <button className="danger-action" onClick={() => onVoid(Number(row.id))}>Void bill</button>}</RowActions></td></RecordRow>)}
+      {rows.map((row) => <RecordRow key={row.id} row={row} title="Vendor bill" onOpen={onView}>
+        <td><strong className="table-primary">{value(row, "bill_number")}</strong><small className="table-secondary">{row.purchase_order_id == null ? "No purchase order" : `PO #${text(row.purchase_order_id)}`}</small></td>
+        <td>{vendorName(data.vendors, row.vendor_id)}</td><td>{dateLabel(row.bill_date)}</td><td>{dateLabel(row.due_date)}</td>
+        <td className="amount-cell">{money(row.total)}</td><td className="amount-cell balance-cell">{money(row.balance_due)}</td><td><Status status={row.status} /></td>
+        <td><RowActions>
+          {row.status === "DRAFT" && <><button onClick={() => onEdit(row)}>Edit</button><button onClick={() => onOpen(Number(row.id))}>Open bill</button></>}
+          {["OPEN", "PARTIALLY_PAID"].includes(activeStatus(row.status)) && <button onClick={() => onPay(row)}>Record payment</button>}
+          {["OPEN", "PARTIALLY_PAID"].includes(activeStatus(row.status)) && data.credits.some((credit) => Number(credit.vendor_id) === Number(row.vendor_id) && ["OPEN", "PARTIALLY_APPLIED"].includes(activeStatus(credit.status)) && Number(credit.credits_remaining) > 0) && <button onClick={() => onApplyCredit(row)}>Apply credit</button>}
+          {canReceiveStock(row) && <button onClick={() => onReceiveStock(row)}>Receive stock</button>}
+          {!["VOID", "DRAFT"].includes(activeStatus(row.status)) && !hasPaidPayment(row) && <button className="danger-action" onClick={() => onVoid(Number(row.id))}>Void bill</button>}
+        </RowActions></td>
+      </RecordRow>)}
     </Table></section></>;
 }
 
-function PaymentsPage({ data, search, onView, onEdit, onVoid, onPost }: { data: DataSet; search: string; onView: (title: string, row: Row) => void; onEdit: (row: Row) => void; onVoid: (id: number) => void; onPost: (id: number) => void }) {
-  const rows = data.payments.filter((row) => `${row.payment_number} ${row.reference_number ?? ""} ${row.status}`.toLowerCase().includes(search.toLowerCase()));
-  return <><div className="summary-strip"><span><strong>{data.payments.length}</strong> payment records</span><span><strong>{data.payments.filter((row) => row.status === "DRAFT").length}</strong> drafts to post</span><span className="strip-note">Payments always settle a specific bill</span></div>
-    <section className="panel table-panel"><PanelTitle title="Payments made" detail="Outgoing payments and their bill references" count={rows.length} /><Table columns={["Payment", "Bill", "Vendor", "Date", "Method", "Amount", "Status", "Actions"]} empty={rows.length === 0 ? "No payments recorded yet." : undefined}>
-      {rows.map((row) => <RecordRow key={row.id} row={row} title="Payment" onOpen={onView}><td><strong className="table-primary">{value(row, "payment_number")}</strong><small className="table-secondary">{value(row, "reference_number")}</small></td><td className="mono">#{text(row.bill_id)}</td><td>{vendorName(data.vendors, row.vendor_id)}</td><td>{dateLabel(row.payment_date)}</td><td>{value(row, "payment_mode")}</td><td className="amount-cell">{money(row.payment_amount)}</td><td><Status status={row.status} /></td><td><RowActions>{row.status === "DRAFT" && <><button onClick={() => onEdit(row)}>Edit</button><button onClick={() => onPost(Number(row.id))}>Mark paid</button></>}{row.status === "PAID" && <button className="danger-action" onClick={() => onVoid(Number(row.id))}>Void payment</button>}</RowActions></td></RecordRow>)}
+function PaymentsPage({ data, search, onBillClick }: { data: DataSet; search: string; onBillClick: (id: number) => void }) {
+  const query = search.toLowerCase();
+  const rows = data.bills.filter((bill) => {
+    const payments = Array.isArray(bill.payments) ? bill.payments as Row[] : [];
+    const creditAllocations = Array.isArray(bill.credit_allocations) ? bill.credit_allocations as Row[] : [];
+    const advanceAllocations = Array.isArray(bill.advance_allocations) ? bill.advance_allocations as Row[] : [];
+    if (!payments.length && !creditAllocations.length && !advanceAllocations.length) return false;
+    const activity = [
+      ...payments.flatMap((payment) => [payment.payment_number, payment.reference_number, payment.payment_mode, payment.status]),
+      ...creditAllocations.map((allocation) => data.credits.find((credit) => Number(credit.id) === Number(allocation.vendor_credit_id))?.credit_note_number),
+      ...advanceAllocations.map((allocation) => allocation.advance_id),
+    ].join(" ");
+    return `${bill.bill_number} ${vendorName(data.vendors, bill.vendor_id)} ${bill.status} ${activity}`.toLowerCase().includes(query);
+  }).sort((left, right) => String(right.bill_date ?? "").localeCompare(String(left.bill_date ?? "")));
+  const draftCount = rows.reduce((count, bill) => count + (Array.isArray(bill.payments)
+    ? (bill.payments as Row[]).filter((payment) => payment.status === "DRAFT").length : 0), 0);
+  return <><div className="summary-strip"><span><strong>{rows.length}</strong> bills with settlement activity</span><span><strong>{draftCount}</strong> draft payments</span><span className="strip-note">Select a bill number to view its payment split</span></div>
+    <section className="panel table-panel"><PanelTitle title="Bills with payment activity" detail="Open a bill to see its payments, vendor credits, and advances" count={rows.length} /><Table columns={["Bill", "Vendor", "Bill date", "Total", "Settled", "Balance due", "Status"]} empty={rows.length === 0 ? "No bills with payment activity found." : undefined}>
+      {rows.map((bill) => {
+        const amount = Number(bill.total) - Number(bill.balance_due);
+        return <tr className="record-row" key={bill.id}>
+          <td><button className="bill-link" onClick={() => onBillClick(Number(bill.id))}>{value(bill, "bill_number")}</button></td>
+          <td>{vendorName(data.vendors, bill.vendor_id)}</td><td>{dateLabel(bill.bill_date)}</td>
+          <td className="amount-cell">{money(bill.total)}</td><td className="amount-cell">{money(Number.isFinite(amount) ? amount : 0)}</td>
+          <td className="amount-cell balance-cell">{money(bill.balance_due)}</td><td><Status status={bill.status} /></td>
+        </tr>;
+      })}
     </Table></section></>;
+}
+
+type SettlementLine = { id: string; reference: string; date: unknown; method: string; amount: unknown; status: string; payment?: Row };
+
+function BillSettlementSummary({ bill, credits, onEditPayment, onPostPayment, onVoidPayment }: { bill: Row; credits: Row[]; onEditPayment: (payment: Row) => void; onPostPayment: (id: number) => void; onVoidPayment: (id: number) => void }) {
+  const payments: SettlementLine[] = (Array.isArray(bill.payments) ? bill.payments as Row[] : []).map((payment) => ({
+    id: `payment-${payment.id}`, reference: String(payment.payment_number ?? "Payment"),
+    date: payment.payment_date, method: String(payment.payment_mode ?? "Payment"),
+    amount: payment.payment_amount, status: String(payment.status ?? ""), payment,
+  }));
+  const creditAllocations = Array.isArray(bill.credit_allocations) ? bill.credit_allocations as Row[] : [];
+  const advanceAllocations = Array.isArray(bill.advance_allocations) ? bill.advance_allocations as Row[] : [];
+  const advanceCreditIds = new Set(credits.filter((credit) => credit.credit_type === "ADVANCE").map((credit) => Number(credit.id)));
+  const vendorCreditLines = creditAllocations.filter((allocation) =>
+    !advanceCreditIds.has(Number(allocation.vendor_credit_id))).map((allocation) => {
+      const credit = credits.find((row) => Number(row.id) === Number(allocation.vendor_credit_id));
+      return {
+        id: `credit-${allocation.id}`, reference: String(credit?.credit_note_number ?? `Credit #${allocation.vendor_credit_id}`),
+        date: allocation.created_at, method: "Vendor credit",
+        amount: allocation.amount, status: allocation.reversed_at ? "REVERSED" : "APPLIED",
+      };
+    });
+  const advanceLines: SettlementLine[] = [
+    ...creditAllocations.filter((allocation) =>
+      advanceCreditIds.has(Number(allocation.vendor_credit_id))).map((allocation) => {
+        const credit = credits.find((row) => Number(row.id) === Number(allocation.vendor_credit_id));
+        const advance = credit?.advance && typeof credit.advance === "object" ? credit.advance as Row : null;
+        return {
+          id: `advance-credit-${allocation.id}`,
+          reference: String(advance?.advance_number ?? credit?.credit_note_number ?? `Advance #${allocation.vendor_credit_id}`),
+          date: allocation.created_at, method: "Advance applied",
+          amount: allocation.amount, status: allocation.reversed_at ? "REVERSED" : "APPLIED",
+        };
+      }),
+    ...advanceAllocations.map((allocation) => {
+      const credit = credits.find((row) => row.credit_type === "ADVANCE" && row.advance
+        && typeof row.advance === "object" && Number((row.advance as Row).id) === Number(allocation.advance_id));
+      const advance = credit?.advance && typeof credit.advance === "object" ? credit.advance as Row : null;
+      return {
+        id: `advance-${allocation.id}`,
+        reference: String(advance?.advance_number ?? `Advance #${allocation.advance_id}`),
+        date: allocation.created_at, method: "Advance applied",
+        amount: allocation.amount, status: allocation.reversed_at ? "REVERSED" : "APPLIED",
+      };
+    }),
+  ];
+  const groups: { title: string; lines: SettlementLine[] }[] = [
+    { title: "Payments", lines: payments },
+    { title: "Vendor credits", lines: vendorCreditLines },
+    { title: "Advances", lines: advanceLines },
+  ];
+  const settledAmount = (lines: SettlementLine[]) => lines.reduce((total, line) => {
+    const amount = Number(line.amount);
+    return ["PAID", "APPLIED"].includes(activeStatus(line.status)) && Number.isFinite(amount) ? total + amount : total;
+  }, 0);
+
+  return <div className="bill-settlement-summary">
+    <div className="settlement-total"><span>Settled amount</span><strong>{money(groups.reduce((total, group) => total + settledAmount(group.lines), 0))}</strong><small>Draft, void, and reversed entries are excluded.</small></div>
+    <div className="settlement-groups">{groups.map((group) => <section className="settlement-group" key={group.title}>
+      <header><div><strong>{group.title}</strong><small>{group.lines.length} {group.lines.length === 1 ? "entry" : "entries"}</small></div><strong>{money(settledAmount(group.lines))}</strong></header>
+      {group.lines.length ? <div className="settlement-lines">{group.lines.map((line) => <div className="settlement-line" key={line.id}>
+        <div><strong>{line.reference}</strong><small>{dateLabel(line.date)} · {line.method}</small></div>
+        <div><strong>{money(line.amount)}</strong><Status status={line.status} />
+          {line.payment && activeStatus(line.status) === "DRAFT" && <RowActions><button onClick={() => { if (line.payment) onEditPayment(line.payment); }}>Edit</button><button onClick={() => { if (line.payment) onPostPayment(Number(line.payment.id)); }}>Mark paid</button></RowActions>}
+          {line.payment && activeStatus(line.status) === "PAID" && <RowActions><button className="danger-action" onClick={() => { if (line.payment) onVoidPayment(Number(line.payment.id)); }}>Void payment</button></RowActions>}
+        </div>
+      </div>)}</div> : <p className="settlement-empty">No {group.title.toLowerCase()} recorded for this bill.</p>}
+    </section>)}</div>
+  </div>;
 }
 
 function hasPaidPayment(bill: Row) {
@@ -742,7 +1450,8 @@ function RowActions({ children }: { children: ReactNode }) {
 }
 
 function Modal({ title, subtitle, onClose, children }: { title: string; subtitle: string; onClose: () => void; children: ReactNode }) {
-  return <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><section className="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title"><header className="modal-header"><div><span className="eyebrow">WORKSPACE</span><h2 id="modal-title">{title}</h2><p>{subtitle}</p></div><button className="icon-btn modal-close" onClick={onClose} aria-label="Close"><Icon name="close" /></button></header>{children}</section></div>;
+  const titleId = useId();
+  return <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><section className="modal-card" role="dialog" aria-modal="true" aria-labelledby={titleId}><header className="modal-header"><div><span className="eyebrow">WORKSPACE</span><h2 id={titleId}>{title}</h2><p>{subtitle}</p></div><button className="icon-btn modal-close" onClick={onClose} aria-label="Close"><Icon name="close" /></button></header>{children}</section></div>;
 }
 
 function ShopForm({ busy, onSubmit }: { busy: boolean; onSubmit: (payload: Record<string, unknown>) => void }) {
@@ -1055,6 +1764,7 @@ function WorkspaceForm({ kind, data, shopId, busy, initialBill, initialAdvance, 
       if (itemImages.rear) await upload("rear", itemImages.rear);
       for (const file of itemImages.other) await upload("other", file);
     }
+    return item;
   }, initialItem ? "Item updated" : "Item added") }>
     <div className="form-grid">
       <Field label="Item name" required><input required value={fields.name} onChange={(event) => set("name", event.target.value)} placeholder="e.g. Basmati rice 5 kg" /></Field>
@@ -1382,8 +2092,8 @@ function NumberInput({ value, onChange, min, max, required, placeholder, ariaLab
   </div>;
 }
 
-function FormFooter({ busy, submit }: { busy: boolean; submit: string }) {
-  return <div className="form-footer"><span>Required fields are marked with <i>*</i></span><button className="button button-primary" type="submit" disabled={busy}>{busy && <span className="button-loader" />}{busy ? "Saving…" : submit}<Icon name="arrow" size={15} /></button></div>;
+function FormFooter({ busy, submit, note = "Required fields are marked with *", disabled = false }: { busy: boolean; submit: string; note?: string; disabled?: boolean }) {
+  return <div className="form-footer"><span>{note}</span><button className="button button-primary" type="submit" disabled={busy || disabled}>{busy && <span className="button-loader" />}{busy ? "Saving…" : submit}<Icon name="arrow" size={15} /></button></div>;
 }
 
 function VendorSelect({ value: selected, vendors, onChange }: { value: string; vendors: Row[]; onChange: (value: string) => void }) {

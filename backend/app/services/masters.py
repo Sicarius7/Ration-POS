@@ -11,11 +11,14 @@ SYSTEM_ACCOUNTS = (
     ("CASH", "1000", "Cash", AccountType.ASSET),
     ("BANK", "1010", "Bank", AccountType.ASSET),
     ("INVENTORY", "1200", "Inventory", AccountType.ASSET),
+    ("INVENTORY_RETURNS_CLEARING", "1210", "Supplier Returns Clearing", AccountType.ASSET),
     ("GST_INPUT", "1300", "Input GST", AccountType.ASSET),
     ("VENDOR_ADVANCES", "1400", "Vendor Advances", AccountType.ASSET),
+    ("OPENING_BALANCE_EQUITY", "3000", "Opening Balance Equity", AccountType.EQUITY),
     ("SALES", "4000", "Sales", AccountType.INCOME),
     ("COGS", "5100", "Cost of Goods Sold", AccountType.EXPENSE),
     ("PURCHASES", "5000", "Purchases", AccountType.EXPENSE),
+    ("INVENTORY_LOSS", "5200", "Inventory Loss / Damaged Goods", AccountType.EXPENSE),
 )
 
 

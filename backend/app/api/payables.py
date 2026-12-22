@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from decimal import Decimal
+
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -10,6 +12,8 @@ from app.models import (
     Bill,
     BillAdvanceAllocation,
     BillCreditAllocation,
+    BillInventoryReceipt,
+    BillInventoryReceiptItem,
     BillItem,
     BillStatus,
     PaymentMade,
@@ -54,13 +58,57 @@ router = APIRouter()
 
 def _bill_response(session: Session, bill: Bill) -> dict:
     result = model_dict(bill)
-    result["lines"] = [
-        model_dict(line)
-        for line in session.scalars(
-            select(BillItem).where(
-                BillItem.shop_id == bill.shop_id, BillItem.bill_id == bill.id
-            ).order_by(BillItem.id)
-        ).all()
+    bill_items = session.scalars(
+        select(BillItem).where(
+            BillItem.shop_id == bill.shop_id, BillItem.bill_id == bill.id
+        ).order_by(BillItem.id)
+    ).all()
+    result["lines"] = [model_dict(line) for line in bill_items]
+    receipts = session.scalars(
+        select(BillInventoryReceipt).where(
+            BillInventoryReceipt.shop_id == bill.shop_id,
+            BillInventoryReceipt.bill_id == bill.id,
+        ).order_by(BillInventoryReceipt.id)
+    ).all()
+    receipt_ids = [receipt.id for receipt in receipts]
+    receipt_lines = session.scalars(
+        select(BillInventoryReceiptItem).where(
+            BillInventoryReceiptItem.shop_id == bill.shop_id,
+            BillInventoryReceiptItem.receipt_id.in_(receipt_ids),
+        ).order_by(BillInventoryReceiptItem.id)
+    ).all() if receipt_ids else []
+    receipts_by_id = {receipt.id: receipt for receipt in receipts}
+    receipt_lines_by_id: dict[int, list[BillInventoryReceiptItem]] = {}
+    received_by_bill_item: dict[int, Decimal] = {}
+    quarantined_by_bill_item: dict[int, Decimal] = {}
+    for line in receipt_lines:
+        receipt_lines_by_id.setdefault(line.receipt_id, []).append(line)
+        if receipts_by_id[line.receipt_id].voided_at is None:
+            received_by_bill_item[line.bill_item_id] = (
+                received_by_bill_item.get(line.bill_item_id, Decimal(0))
+                + line.quantity_received
+            )
+            quarantined_by_bill_item[line.bill_item_id] = (
+                quarantined_by_bill_item.get(line.bill_item_id, Decimal(0))
+                + line.quarantined_quantity
+            )
+    for line in result["lines"]:
+        received = received_by_bill_item.get(line["id"], Decimal(0))
+        quantity = Decimal(line["quantity"])
+        line["received_quantity"] = format(received, "f")
+        line["quarantined_quantity"] = format(
+            quarantined_by_bill_item.get(line["id"], Decimal(0)), "f"
+        )
+        line["remaining_quantity"] = format(max(Decimal(0), quantity - received), "f")
+    result["inventory_receipts"] = [
+        {
+            **model_dict(receipt),
+            "lines": [
+                model_dict(line)
+                for line in receipt_lines_by_id.get(receipt.id, [])
+            ],
+        }
+        for receipt in receipts
     ]
     result["credit_allocations"] = [
         model_dict(row)

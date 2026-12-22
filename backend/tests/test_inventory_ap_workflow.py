@@ -10,6 +10,7 @@ from app.models import (
     BillStatus,
     InventoryBalance,
     InventoryMovement,
+    Item,
     JournalEntry,
     JournalLine,
     JournalKind,
@@ -271,6 +272,300 @@ def test_standalone_bill_can_be_edited_opened_and_voided_without_stock_changes(c
     try:
         assert db.scalars(select(InventoryMovement)).all() == []
         assert db.scalars(select(InventoryBalance)).all() == []
+    finally:
+        db.close()
+
+
+def test_inventory_opening_stock_can_only_be_recorded_once_per_item(client):
+    context = _create_shop_vendor_item(client)
+    base = f"/api/v1/shops/{context['shop_id']}"
+    payload = {
+        "lines": [{
+            "item_id": context["item_id"],
+            "quantity": "12",
+            "quarantined_quantity": "2",
+            "unit_cost": "4.25",
+        }]
+    }
+
+    recorded = client.post(f"{base}/inventory/opening-balances", json=payload)
+    assert recorded.status_code == 201, recorded.text
+    assert recorded.json()["items_updated"] == 1
+
+    row = client.get(f"{base}/inventory").json()[0]
+    assert Decimal(row["on_hand"]) == Decimal("12.0000")
+    assert Decimal(row["quarantined"]) == Decimal("2.0000")
+    assert Decimal(row["available"]) == Decimal("10.0000")
+    assert Decimal(row["stock_value"]) == Decimal("51.00")
+    assert Decimal(row["average_unit_cost"]) == Decimal("4.2500")
+    assert row["opening_balance_allowed"] is False
+
+    repeated = client.post(f"{base}/inventory/opening-balances", json=payload)
+    assert repeated.status_code == 409
+
+
+def test_bill_inventory_receipt_tracks_partial_quarantine_and_reverses_on_bill_void(client):
+    context = _create_shop_vendor_item(client)
+    base = f"/api/v1/shops/{context['shop_id']}"
+    opening = client.post(f"{base}/inventory/opening-balances", json={
+        "lines": [{
+            "item_id": context["item_id"],
+            "quantity": "12",
+            "quarantined_quantity": "1",
+            "unit_cost": "5",
+        }]
+    })
+    assert opening.status_code == 201, opening.text
+    created = client.post(f"{base}/bills", json={
+        "vendor_id": context["vendor_id"],
+        "delivery_address_id": context["address_id"],
+        "bill_date": "2026-12-04",
+        "tax_level": "ITEM",
+        "lines": [{
+            "item_id": context["item_id"],
+            "account_id": context["purchase_account_id"],
+            "quantity": "5",
+            "rate": "10",
+        }],
+    })
+    assert created.status_code == 201, created.text
+    bill_id = created.json()["id"]
+    opened = client.post(f"{base}/bills/{bill_id}/open")
+    assert opened.status_code == 200, opened.text
+    bill_item_id = opened.json()["lines"][0]["id"]
+
+    receipt = client.post(f"{base}/bills/{bill_id}/inventory-receipts", json={
+        "receipt_date": "2026-12-05",
+        "lines": [{
+            "bill_item_id": bill_item_id,
+            "quantity_received": "2",
+            "quarantined_quantity": "1",
+        }],
+    })
+    assert receipt.status_code == 201, receipt.text
+    received_bill = client.get(f"{base}/bills/{bill_id}").json()
+    assert Decimal(received_bill["lines"][0]["received_quantity"]) == Decimal("2.0000")
+    assert Decimal(received_bill["lines"][0]["remaining_quantity"]) == Decimal("3.0000")
+    stock = client.get(f"{base}/inventory").json()[0]
+    assert Decimal(stock["on_hand"]) == Decimal("14.0000")
+    assert Decimal(stock["quarantined"]) == Decimal("2.0000")
+    assert Decimal(stock["available"]) == Decimal("12.0000")
+    assert Decimal(stock["stock_value"]) == Decimal("80.00")
+
+    over_receipt = client.post(f"{base}/bills/{bill_id}/inventory-receipts", json={
+        "receipt_date": "2026-12-06",
+        "lines": [{
+            "bill_item_id": bill_item_id,
+            "quantity_received": "4",
+            "quarantined_quantity": "0",
+        }],
+    })
+    assert over_receipt.status_code == 409
+
+    returned = client.post(f"{base}/inventory/actions", json={
+        "action_type": "SUPPLIER_RETURN",
+        "action_date": "2026-12-06",
+        "reason": "Damaged goods sent back",
+        "vendor_id": context["vendor_id"],
+        "bill_id": bill_id,
+        "lines": [{
+            "item_id": context["item_id"],
+            "quantity": "1",
+            "from_quarantine": True,
+        }],
+    })
+    assert returned.status_code == 201, returned.text
+    assert Decimal(client.get(f"{base}/inventory").json()[0]["stock_value"]) == Decimal("74.29")
+    over_return = client.post(f"{base}/inventory/actions", json={
+        "action_type": "SUPPLIER_RETURN",
+        "action_date": "2026-12-06",
+        "reason": "Over return",
+        "vendor_id": context["vendor_id"],
+        "bill_id": bill_id,
+        "lines": [{
+            "item_id": context["item_id"],
+            "quantity": "2",
+            "from_quarantine": True,
+        }],
+    })
+    assert over_return.status_code == 409
+    blocked_void = client.post(f"{base}/bills/{bill_id}/void")
+    assert blocked_void.status_code == 409
+    reversed_return = client.post(
+        f"{base}/inventory/actions/{returned.json()['id']}/void"
+    )
+    assert reversed_return.status_code == 200, reversed_return.text
+
+    voided = client.post(f"{base}/bills/{bill_id}/void")
+    assert voided.status_code == 200, voided.text
+    voided_bill = client.get(f"{base}/bills/{bill_id}").json()
+    assert Decimal(voided_bill["lines"][0]["received_quantity"]) == Decimal("0.0000")
+    stock_after_void = client.get(f"{base}/inventory").json()[0]
+    assert Decimal(stock_after_void["on_hand"]) == Decimal("12.0000")
+    assert Decimal(stock_after_void["quarantined"]) == Decimal("1.0000")
+    assert Decimal(stock_after_void["stock_value"]) == Decimal("60.00")
+
+
+def test_stock_actions_cover_manual_add_quarantine_release_return_and_write_off(client):
+    context = _create_shop_vendor_item(client)
+    base = f"/api/v1/shops/{context['shop_id']}"
+
+    manual = client.post(f"{base}/inventory/actions", json={
+        "action_type": "MANUAL_RECEIPT",
+        "action_date": "2026-12-07",
+        "lines": [{
+            "item_id": context["item_id"],
+            "quantity": "10",
+            "quarantined_quantity": "2",
+            "unit_cost": "10",
+        }],
+    })
+    assert manual.status_code == 201, manual.text
+    assert manual.json()["reason"] is None
+
+    quarantine = client.post(f"{base}/inventory/actions", json={
+        "action_type": "QUARANTINE",
+        "action_date": "2026-12-07",
+        "reason": "Quality inspection",
+        "lines": [{"item_id": context["item_id"], "quantity": "3"}],
+    })
+    assert quarantine.status_code == 201, quarantine.text
+    release = client.post(f"{base}/inventory/actions", json={
+        "action_type": "RELEASE",
+        "action_date": "2026-12-07",
+        "reason": "Inspection passed",
+        "lines": [{
+            "item_id": context["item_id"],
+            "quantity": "2",
+            "from_quarantine": True,
+        }],
+    })
+    assert release.status_code == 201, release.text
+
+    returned = client.post(f"{base}/inventory/actions", json={
+        "action_type": "SUPPLIER_RETURN",
+        "action_date": "2026-12-07",
+        "reason": "Defective units returned",
+        "vendor_id": context["vendor_id"],
+        "lines": [{
+            "item_id": context["item_id"],
+            "quantity": "1",
+            "from_quarantine": True,
+        }],
+    })
+    assert returned.status_code == 201, returned.text
+    writeoff = client.post(f"{base}/inventory/actions", json={
+        "action_type": "WRITE_OFF",
+        "action_date": "2026-12-07",
+        "reason": "Expired stock",
+        "lines": [{"item_id": context["item_id"], "quantity": "2"}],
+    })
+    assert writeoff.status_code == 201, writeoff.text
+
+    stock = client.get(f"{base}/inventory").json()[0]
+    assert Decimal(stock["on_hand"]) == Decimal("7.0000")
+    assert Decimal(stock["quarantined"]) == Decimal("2.0000")
+    assert Decimal(stock["available"]) == Decimal("5.0000")
+    assert Decimal(stock["stock_value"]) == Decimal("70.00")
+
+    db = client.app.state.test_sessions()
+    try:
+        loss_account = db.scalar(
+            select(Account).where(
+                Account.shop_id == context["shop_id"],
+                Account.system_key == "INVENTORY_LOSS",
+            )
+        )
+        loss_journal = db.scalar(
+            select(JournalLine).where(
+                JournalLine.shop_id == context["shop_id"],
+                JournalLine.account_id == loss_account.id,
+            )
+        )
+        assert loss_journal.debit == Decimal("20.00")
+        purchases_account = db.scalar(
+            select(Account).where(
+                Account.shop_id == context["shop_id"],
+                Account.system_key == "PURCHASES",
+            )
+        )
+        manual_journal = db.scalar(
+            select(JournalLine).where(
+                JournalLine.shop_id == context["shop_id"],
+                JournalLine.account_id == purchases_account.id,
+            )
+        )
+        assert manual_journal.credit == Decimal("100.00")
+        clearing = db.scalar(
+            select(Account).where(
+                Account.shop_id == context["shop_id"],
+                Account.system_key == "INVENTORY_RETURNS_CLEARING",
+            )
+        )
+        return_journal = db.scalar(
+            select(JournalLine).where(
+                JournalLine.shop_id == context["shop_id"],
+                JournalLine.account_id == clearing.id,
+            )
+        )
+        assert return_journal.debit == Decimal("10.00")
+    finally:
+        db.close()
+
+    reversed_writeoff = client.post(
+        f"{base}/inventory/actions/{writeoff.json()['id']}/void"
+    )
+    assert reversed_writeoff.status_code == 200, reversed_writeoff.text
+    restored = client.get(f"{base}/inventory").json()[0]
+    assert Decimal(restored["on_hand"]) == Decimal("9.0000")
+    assert Decimal(restored["stock_value"]) == Decimal("90.00")
+
+
+def test_manual_stock_add_credits_the_items_purchase_account(client):
+    context = _create_shop_vendor_item(client)
+    base = f"/api/v1/shops/{context['shop_id']}"
+    account_response = client.post(
+        f"{base}/masters/accounts",
+        json={
+            "code": "CUSTOM-PURCHASES",
+            "name": "Custom Purchases",
+            "account_type": "EXPENSE",
+        },
+    )
+    assert account_response.status_code == 201, account_response.text
+    custom_account_id = account_response.json()["id"]
+
+    db = client.app.state.test_sessions()
+    try:
+        item = db.scalar(select(Item).where(Item.id == context["item_id"]))
+        item.purchase_account_id = custom_account_id
+        db.commit()
+    finally:
+        db.close()
+
+    manual = client.post(
+        f"{base}/inventory/actions",
+        json={
+            "action_type": "MANUAL_RECEIPT",
+            "action_date": "2026-12-07",
+            "lines": [{
+                "item_id": context["item_id"],
+                "quantity": "2",
+                "unit_cost": "7.50",
+            }],
+        },
+    )
+    assert manual.status_code == 201, manual.text
+
+    db = client.app.state.test_sessions()
+    try:
+        purchase_credit = db.scalar(
+            select(JournalLine).where(
+                JournalLine.shop_id == context["shop_id"],
+                JournalLine.account_id == custom_account_id,
+            )
+        )
+        assert purchase_credit.credit == Decimal("15.00")
     finally:
         db.close()
 

@@ -42,7 +42,7 @@ Tests use SQLite with foreign-key enforcement for fast behavior checks. PostgreS
 
 ## Frontend
 
-The React/TypeScript workspace lives in `frontend`. It includes a responsive dashboard and shop setup, GOODS catalog, vendor/address directory, purchase orders, partial stock receipts, vendor bills, bill payments, and vendor credits. Documents and summary data are loaded from the API; the Vite development server proxies `/api` requests to `http://localhost:8000`.
+The React/TypeScript workspace lives in `frontend`. It includes a responsive dashboard with stock value, quantity, quarantine, and inventory snapshot overviews, shop setup, GOODS catalog, Stock Management pages for balances, manual and bill-based stock additions, quarantine, supplier returns, and write-offs, vendor/address directory, purchase orders, partial stock receipts, vendor bills, bill payments, and vendor credits. Documents and summary data are loaded from the API; the Vite development server proxies `/api` requests to `http://localhost:8000`.
 
 Run the API first, then start the frontend in another terminal:
 
@@ -62,13 +62,13 @@ The ORM schema in `backend/app/models.py` includes:
 
 - Foundation and masters: `shop_details`, `addresses`, `accounts`, `vendors`, `manufacturers`, `brands`, `categories`, `units`, `shipment_preferences`, `tax_codes`.
 - Catalog and uploads: `items`, `item_identifiers`, `item_media`, `document_attachments`.
-- Purchase and inventory: `document_sequences`, `purchase_orders`, `purchase_order_items`, `purchase_receives`, `purchase_receive_items`, `inventory_balances`, `inventory_movements`.
+- Purchase and inventory: `document_sequences`, `purchase_orders`, `purchase_order_items`, `purchase_receives`, `purchase_receive_items`, `inventory_balances`, `inventory_movements`, `bill_inventory_receipts`, `bill_inventory_receipt_items`, `inventory_actions`, `inventory_action_items`.
 - Accounts payable: `bills`, `bill_items`, `payments_made`, `vendor_credits`, `vendor_credit_items`, `bill_credit_allocations`, `vendor_advances`, `bill_advance_allocations`, `vendor_advance_refunds`.
 - Accounting: `journal_entries`, `journal_lines`.
 
 Rows carry creation/update timestamps; soft-deletable masters also carry `deleted_at`. Major document rows retain the shop and delivery address snapshots when the PO is sent, bill is opened, or a credit note is opened. Advanced payments do not require a delivery address. Snapshot JSON is immutable through the API.
 
-New shops receive system accounts for Accounts Payable, Cash, Bank, Inventory, Input GST, Vendor Advances, Sales, Cost of Goods Sold, and Purchases. Existing shops receive the Vendor Advances asset account during migration. System accounts cannot be changed or deleted. Additional accounts, vendors, categories, brands, manufacturers, units, shipment preferences, and tax codes are managed per shop.
+New shops receive system accounts for Accounts Payable, Cash, Bank, Inventory, Input GST, Vendor Advances, Sales, Cost of Goods Sold, Purchases, Supplier Returns Clearing, Opening Balance Equity, and Inventory Loss / Damaged Goods. Existing shops receive system accounts through migrations. System accounts cannot be changed or deleted. Additional accounts, vendors, categories, brands, manufacturers, units, shipment preferences, and tax codes are managed per shop.
 
 ## API reference
 
@@ -91,6 +91,15 @@ All routes below are prefixed with `/api/v1`. Requests use JSON except image and
 - Enabled sales information requires a nonnegative `selling_price` and same-shop sales account; enabled purchase information requires a nonnegative `cost_price` and same-shop purchase account. Dimensions and weight cannot be negative. Active SKUs and identifiers are unique case-insensitively per shop.
 - Images are PNG, JPEG, or WebP, max 5 MiB each and 15 per item. File names are replaced by generated storage keys; uploaded bytes are stored below `STORAGE_ROOT`.
 
+### Inventory
+
+- `GET /shops/{shop_id}/inventory?q=...` returns active catalog items with on-hand, quarantined, available, stock value, and average unit cost. Available is on-hand less quarantined.
+- `POST /shops/{shop_id}/inventory/opening-balances` records positive starting quantities, optional quarantined quantities, and unit cost. Each item can have opening stock recorded only before any stock movement; opening value is offset to Opening Balance Equity.
+- `POST /shops/{shop_id}/bills/{bill_id}/inventory-receipts` posts a physical receipt with a date and one or more bill-item quantities. Only posted, non-void bills and catalog-linked bill lines are eligible; partial receipts are supported, and received quantities cannot exceed the remaining bill quantity.
+- `GET|POST /shops/{shop_id}/inventory/actions` lists and records `MANUAL_RECEIPT`, `QUARANTINE`, `RELEASE`, `SUPPLIER_RETURN`, and `WRITE_OFF` actions; the action reason is optional. `POST .../inventory/actions/{action_id}/void` appends reversing movements and journals.
+- Manual additions require a unit cost and credit the item's purchase account (or the system Purchases account if the item has no purchase account); no source account is selected during entry. Quarantine and release only move quantities between available and quarantined stock. Supplier returns remove stock at moving weighted-average cost and debit Supplier Returns Clearing; when the vendor credit is recorded, use that clearing account to clear the balance. Bill-linked returns cannot exceed received quantities, and linked returns must be voided before voiding their bill receipts.
+- Write-offs remove available or quarantined stock at moving weighted-average cost and debit Inventory Loss / Damaged Goods. Quarantined quantities remain included in on-hand stock but are excluded from available stock. Bill payments and vendor credits do not change physical stock.
+
 ### Purchase orders and receives
 
 - `POST /shops/{shop_id}/purchase-orders`, `GET /shops/{shop_id}/purchase-orders?status=...&q=...`, `GET|PUT /shops/{shop_id}/purchase-orders/{po_id}`.
@@ -99,7 +108,7 @@ All routes below are prefixed with `/api/v1`. Requests use JSON except image and
 - `POST .../{receive_id}/receive` posts a draft receive; `POST .../{receive_id}/cancel` cancels it. `GET /shops/{shop_id}/items/scan/{value}` looks up an active SKU or identifier.
 - PO line DTOs include `item_id`, `account_id`, positive `quantity`, nonnegative `rate`, optional item `discount_percent`, and GST information. PR DTOs include the PO id, date, and PO-line ids with quantities to receive. Ordered/already-received quantities are server snapshots.
 - Tax level is `TRANSACTION` or `ITEM`; discount scope is `NONE`, `ITEM`, or `ORDER`. Only one discount scope can apply. Rates, quantities, tax codes, discounts, signed adjustment, tax, and final total are validated and calculated server-side.
-- Purchase orders and receives record purchasing activity only; neither posting nor cancelling them changes stock balances or inventory movements.
+- Purchase orders and their legacy purchase-receive workflow record purchasing activity only; neither posting nor cancelling them changes stock balances or inventory movements. Inventory receiving is a separate action from an open vendor bill.
 - PO attachments use the shared attachment routes and are limited to 10 files of 10 MiB each. PR attachments are limited to 5 files of 10 MiB each.
 
 ### Bills, payments, and vendor credits
@@ -109,7 +118,7 @@ All routes below are prefixed with `/api/v1`. Requests use JSON except image and
 - Vendor credits: `POST|GET /shops/{shop_id}/vendor-credits`, `GET|PUT /shops/{shop_id}/vendor-credits/{credit_id}`, `GET /shops/{shop_id}/vendor-credits/available/{vendor_id}`, and `POST .../{credit_id}/open|void`.
 - Vendor credits include credit notes (`credit_type: "CREDIT"`, the default) and advanced payments (`credit_type: "ADVANCE"`). Advanced payments are created through `POST /shops/{shop_id}/vendor-credits` with `vendor_id`, `amount`, `payment_date`, `payment_mode`, and `paid_through_account_id`, and appear in the same list and available-credit endpoints. Apply either type using `credit_allocation` when opening or settling a bill.
 - Advanced-payment details and refunds use `GET /shops/{shop_id}/vendor-advances/{advance_id}` and `POST .../{advance_id}/refunds`; `advance_id` is returned in the credit's `advance` object. The existing advance creation, list, void, and `advance_allocation` endpoints remain supported.
-- Bill DTOs require a same-shop vendor, delivery address, dates, and at least one line; `purchase_order_id` may be omitted or null. Add catalog items directly or optionally select a sent or received PO. When linked, the PO must belong to the same shop and vendor, and billed quantities are guarded against ordered quantities. Draft bills can be updated, linked, or unlinked; opening posts accounting entries and freezes snapshots. Bills never change stock.
+- Bill DTOs require a same-shop vendor, delivery address, dates, and at least one line; `purchase_order_id` may be omitted or null. Add catalog items directly or optionally select a sent or received PO. When linked, the PO must belong to the same shop and vendor, and billed quantities are guarded against ordered quantities. Draft bills can be updated, linked, or unlinked; opening posts accounting entries and freezes snapshots. Opening a bill does not change stock; physical quantities are received separately through the inventory receipt endpoint.
 - Like POs, bills support item-level or transaction-level GST percentages and item-level or whole-bill percentage discounts. The server calculates totals and saves the entered percentage snapshots; legacy tax-code inputs remain supported.
 - Vendor credits support the same GST and discount percentage options. Existing fixed `discount_amount` and tax-code inputs remain supported, and older fixed discounts are preserved when editing a draft until the percentage is changed.
 - `POST .../{bill_id}/open` optionally accepts `payments` and `credit_allocations` in one transaction. Later payments are made through a DRAFT payment then its `/paid` transition; later vendor credits use `/settlements`. The server prevents settlement above bill balance or available credit. Payments must use a same-shop asset account.
@@ -128,6 +137,7 @@ All routes below are prefixed with `/api/v1`. Requests use JSON except image and
 - PO: `DRAFT -> SENT -> PARTIALLY_RECEIVED -> RECEIVED`; `DRAFT` or an open sent PO may become `CANCELLED`. The PO cannot be cancelled after fully received or while a non-void bill exists.
 - PR: `DRAFT -> RECEIVED -> CANCELLED`; posting and cancelling update PO received quantities and status without changing stock. Historical inventory balances and movements from older receipts are retained unchanged, including when those receipts are cancelled.
 - Bill: `DRAFT -> OPEN -> PARTIALLY_PAID -> PAID`; posted bills can become `VOID` after paid payments are voided. Voiding reverses the original journal and restores active credit allocations.
+- Inventory: opening stock is recorded once per item before any stock movement; posted bill receipts can be partial; stock actions append immutable movements and balanced journals where value changes. Bill-linked supplier returns must be voided before the associated bill can be voided.
 - Payment: `DRAFT -> PAID -> VOID`; paying locks the bill and records AP-vs-cash/bank journal entries. Voiding appends a reversing journal and restores bill balance.
 - Vendor credit: `DRAFT -> OPEN -> PARTIALLY_APPLIED -> APPLIED`; `OPEN` credits can be `VOID` only when no active allocation remains. Applying a credit locks both credit and bill and reduces `credits_remaining` and `balance_due` atomically.
 
@@ -135,6 +145,7 @@ All routes below are prefixed with `/api/v1`. Requests use JSON except image and
 
 - `post_journal(session, ...)` validates positive balanced debit/credit totals, writes a journal header and lines in the caller's transaction, and returns the entry. `reverse_journal(...)` creates an inverse entry; posted journal rows cannot be updated/deleted by PostgreSQL triggers.
 - `post_purchase_receive(...)` locks the receive, PO, and PO lines, validates remaining quantities, and records the received quantities in one transaction. Cancellation adjusts only PO quantities and status; neither operation writes inventory balances or movements.
+- Inventory movement posting locks the catalog item and stock balance, updates quantity and weighted-average stock value, and appends an immutable movement in the same transaction. Opening-stock requests lock items in a stable order and reject any item with prior stock activity.
 - Document numbers use one `document_sequences` row per shop/type/scope; the service inserts the row if missing, then locks and increments it using `SELECT ... FOR UPDATE`. Bill sequence scope includes vendor.
 - Bill settlement locks the bill; credit settlement additionally locks the vendor-credit row. PO/PR sequence generation, stock balance writes, bill adjustment/update, and posting transitions run inside database transactions.
 - `inventory_balances` is a current per-shop/item projection; `inventory_movements` is the authoritative immutable stock ledger. `journal_entries`/`journal_lines` are the authoritative double-entry accounting ledger. Application services enforce entry balance; database constraints enforce one-sided journal lines and shop/account references.
@@ -143,6 +154,6 @@ All routes below are prefixed with `/api/v1`. Requests use JSON except image and
 ## Deliberate v1 boundaries
 
 - POS, customer invoices, customer refunds/exchanges, customer master data, and sales posting are not implemented.
-- Purchase documents do not change inventory. A separate manual inventory workflow is not yet implemented.
+- Inventory valuation uses moving weighted-average costing. Supplier-return clearing is a temporary asset balance until the related vendor credit is entered against that account. Manual additions credit the item's purchase account, falling back to the system Purchases account.
 - No authentication/roles, multi-organization tenant model, cross-shop vendor-credit use, or legacy database migration is included.
 - Categories, vendors, accounts, and catalog records are shop-isolated rather than globally shared.

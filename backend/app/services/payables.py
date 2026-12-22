@@ -676,7 +676,9 @@ def void_bill(session: Session, shop_id: int, bill_id: int) -> Bill:
     if paid_payment is not None:
         raise DomainError("Void paid bill payments before voiding the bill", 409)
     from app.services.advances import reverse_bill_advances
+    from app.services.inventory import void_bill_inventory_receipts
 
+    void_bill_inventory_receipts(session, bill)
     reverse_bill_advances(session, bill)
     allocations = session.scalars(
         select(BillCreditAllocation)
