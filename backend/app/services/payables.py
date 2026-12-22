@@ -10,6 +10,7 @@ from app.models import (
     Account,
     AccountType,
     Bill,
+    BillAdvanceAllocation,
     BillCreditAllocation,
     BillItem,
     BillStatus,
@@ -25,14 +26,17 @@ from app.models import (
     TaxLevel,
     TaxType,
     Vendor,
+    VendorAdvance,
     VendorCredit,
     VendorCreditItem,
     VendorCreditStatus,
+    VendorCreditType,
 )
 from app.schemas import (
     BillInput,
     BillSettlementInput,
     CreditAllocationInput,
+    AdvanceAllocationInput,
     PaymentInput,
     VendorCreditInput,
 )
@@ -116,16 +120,18 @@ def _tax_rates_for_bill(session: Session, shop_id: int, payload: BillInput) -> t
     )
     if vendor is None:
         raise DomainError("Vendor not found in this shop", 422)
-    po = session.scalar(
-        select(PurchaseOrder).where(
-            PurchaseOrder.shop_id == shop_id,
-            PurchaseOrder.id == payload.purchase_order_id,
+    po = None
+    if payload.purchase_order_id is not None:
+        po = session.scalar(
+            select(PurchaseOrder).where(
+                PurchaseOrder.shop_id == shop_id,
+                PurchaseOrder.id == payload.purchase_order_id,
+            )
         )
-    )
-    if po is None or po.vendor_id != payload.vendor_id:
-        raise DomainError("Bill must reference a purchase order for the same shop and vendor", 422)
-    if po.status in (PurchaseOrderStatus.DRAFT, PurchaseOrderStatus.CANCELLED):
-        raise DomainError("Bill requires a sent or received purchase order", 409)
+        if po is None or po.vendor_id != payload.vendor_id:
+            raise DomainError("Bill must reference a purchase order for the same shop and vendor", 422)
+        if po.status in (PurchaseOrderStatus.DRAFT, PurchaseOrderStatus.CANCELLED):
+            raise DomainError("Bill requires a sent or received purchase order", 409)
     require_address(session, shop_id, payload.delivery_address_id)
     transaction_code = _tax_code(session, shop_id, payload.transaction_tax_id, TaxType.GST)
     line_inputs = []
@@ -150,7 +156,9 @@ def _tax_rates_for_bill(session: Session, shop_id: int, payload: BillInput) -> t
                 "quantity": line.quantity,
                 "rate": line.rate,
                 "discount_percent": line.discount_percent,
-                "tax_percent": tax_code.rate_percent if tax_code else item.gst_rate_percent if item else Decimal(0),
+                "tax_percent": line.gst_rate_percent if line.gst_rate_percent is not None else (
+                    tax_code.rate_percent if tax_code else item.gst_rate_percent if item else Decimal(0)
+                ),
             }
         )
     if payload.tax_level == TaxLevel.TRANSACTION:
@@ -185,13 +193,17 @@ def _calculate_bill(
         order_discount=order_discount,
         adjustment=payload.adjustment,
         transaction_tax_percent=(
-            refs["transaction_code"].rate_percent if refs["transaction_code"] else Decimal(0)
+            payload.transaction_gst_percent if payload.transaction_gst_percent is not None
+            else refs["transaction_code"].rate_percent if refs["transaction_code"] else Decimal(0)
         ),
     )
+    for calculated_line, line_input in zip(calculation["lines"], line_inputs, strict=True):
+        calculated_line["gst_rate_percent"] = line_input["tax_percent"]
     assert_client_total(payload.client_total, calculation["total"])
-    _guard_overbilling(
-        session, shop_id, payload, refs["purchase_order"].id, exclude_bill_id
-    )
+    if refs["purchase_order"] is not None:
+        _guard_overbilling(
+            session, shop_id, payload, refs["purchase_order"].id, exclude_bill_id
+        )
     return {"refs": refs, **calculation}
 
 
@@ -260,6 +272,7 @@ def _set_bill_lines(
                 rate=line.rate,
                 discount_percent=line.discount_percent,
                 tax_code_id=line.tax_code_id,
+                gst_rate_percent=values["gst_rate_percent"],
                 line_amount=values["line_amount"],
                 tax_amount=values["tax_amount"],
             )
@@ -287,7 +300,9 @@ def create_bill(session: Session, shop_id: int, payload: BillInput) -> Bill:
         subject=payload.subject,
         tax_level=payload.tax_level,
         transaction_tax_id=payload.transaction_tax_id,
+        transaction_gst_percent=payload.transaction_gst_percent,
         discount_scope=payload.discount_scope,
+        order_discount_percent=payload.order_discount_percent,
         notes=payload.notes,
         pdf_template_id=payload.pdf_template_id,
         custom_fields=payload.custom_fields,
@@ -330,7 +345,9 @@ def update_bill(session: Session, shop_id: int, bill_id: int, payload: BillInput
     bill.subject = payload.subject
     bill.tax_level = payload.tax_level
     bill.transaction_tax_id = payload.transaction_tax_id
+    bill.transaction_gst_percent = payload.transaction_gst_percent
     bill.discount_scope = payload.discount_scope
+    bill.order_discount_percent = payload.order_discount_percent
     bill.notes = payload.notes
     bill.pdf_template_id = payload.pdf_template_id
     bill.custom_fields = payload.custom_fields
@@ -418,7 +435,7 @@ def _refresh_bill_status(bill: Bill) -> None:
 
 def apply_credit_to_bill(
     session: Session, shop_id: int, bill_id: int, allocation: CreditAllocationInput
-) -> BillCreditAllocation:
+) -> BillCreditAllocation | BillAdvanceAllocation:
     bill = session.scalar(
         select(Bill)
         .where(Bill.shop_id == shop_id, Bill.id == bill_id)
@@ -436,6 +453,17 @@ def apply_credit_to_bill(
     )
     if credit is None or credit.vendor_id != bill.vendor_id:
         raise DomainError("Vendor credit must belong to the same shop and vendor", 422)
+    if credit.credit_type == VendorCreditType.ADVANCE:
+        from app.services.advances import apply_advance
+
+        advance_id = session.scalar(select(VendorAdvance.id).where(
+            VendorAdvance.shop_id == shop_id, VendorAdvance.credit_id == credit.id
+        ))
+        if advance_id is None:
+            raise DomainError("Advanced payment details not found", 409)
+        return apply_advance(session, shop_id, bill_id, AdvanceAllocationInput(
+            advance_id=advance_id, amount=allocation.amount
+        ))
     if credit.status not in (
         VendorCreditStatus.OPEN,
         VendorCreditStatus.PARTIALLY_APPLIED,
@@ -647,6 +675,9 @@ def void_bill(session: Session, shop_id: int, bill_id: int) -> Bill:
     )
     if paid_payment is not None:
         raise DomainError("Void paid bill payments before voiding the bill", 409)
+    from app.services.advances import reverse_bill_advances
+
+    reverse_bill_advances(session, bill)
     allocations = session.scalars(
         select(BillCreditAllocation)
         .where(
@@ -756,13 +787,15 @@ def _credit_calculation(session: Session, shop_id: int, payload: VendorCreditInp
             )
             if item is None:
                 raise DomainError("Vendor credit item not found in this shop", 422)
-        _tax_code(session, shop_id, line.tax_code_id, TaxType.GST)
         tax = _tax_code(session, shop_id, line.tax_code_id, TaxType.GST)
         line_inputs.append(
             {
                 "quantity": line.quantity,
                 "rate": line.rate,
-                "tax_percent": tax.rate_percent if tax else item.gst_rate_percent if item else Decimal(0),
+                "discount_percent": line.discount_percent,
+                "tax_percent": line.gst_rate_percent if line.gst_rate_percent is not None else (
+                    tax.rate_percent if tax else item.gst_rate_percent if item else Decimal(0)
+                ),
             }
         )
     if payload.tax_level == TaxLevel.TRANSACTION:
@@ -770,18 +803,28 @@ def _credit_calculation(session: Session, shop_id: int, payload: VendorCreditInp
             raise DomainError("Line tax codes cannot be used with TRANSACTION tax level", 422)
     elif payload.transaction_tax_id is not None:
         raise DomainError("Transaction tax code requires TRANSACTION tax level", 422)
+    discount_scope = payload.discount_scope or (
+        DiscountScope.ORDER if payload.discount_amount else DiscountScope.NONE
+    )
+    discount_amount = payload.discount_amount
+    if payload.order_discount_percent is not None:
+        subtotal = sum((money(line.quantity * line.rate) for line in payload.lines), Decimal(0))
+        discount_amount = money(subtotal * payload.order_discount_percent / Decimal(100))
     calculation = calculate_document(
         line_inputs,
         tax_level=payload.tax_level,
-        discount_scope=DiscountScope.ORDER if payload.discount_amount else DiscountScope.NONE,
-        order_discount=payload.discount_amount,
+        discount_scope=discount_scope,
+        order_discount=discount_amount,
         adjustment=payload.adjustment,
         transaction_tax_percent=(
-            transaction_code.rate_percent if transaction_code else Decimal(0)
+            payload.transaction_gst_percent if payload.transaction_gst_percent is not None
+            else transaction_code.rate_percent if transaction_code else Decimal(0)
         ),
     )
+    for calculated_line, line_input in zip(calculation["lines"], line_inputs, strict=True):
+        calculated_line["gst_rate_percent"] = line_input["tax_percent"]
     assert_client_total(payload.client_total, calculation["total"])
-    return {"transaction_code": transaction_code, **calculation}
+    return {"discount_scope": discount_scope, **calculation}
 
 
 def _set_credit_lines(
@@ -803,7 +846,9 @@ def _set_credit_lines(
                 account_id=line.account_id,
                 quantity=line.quantity,
                 rate=line.rate,
+                discount_percent=line.discount_percent,
                 tax_code_id=line.tax_code_id,
+                gst_rate_percent=result["gst_rate_percent"],
                 line_amount=result["line_amount"],
                 tax_amount=result["tax_amount"],
             )
@@ -828,10 +873,13 @@ def create_vendor_credit(
         subject=payload.subject,
         tax_level=payload.tax_level,
         transaction_tax_id=payload.transaction_tax_id,
+        transaction_gst_percent=payload.transaction_gst_percent,
         notes=payload.notes,
         custom_fields=payload.custom_fields,
         sub_total=calculation["sub_total"],
         discount_amount=calculation["discount_amount"],
+        discount_scope=calculation["discount_scope"],
+        order_discount_percent=payload.order_discount_percent,
         adjustment=calculation["adjustment"],
         tax_amount=calculation["tax_amount"],
         total=calculation["total"],
@@ -854,6 +902,8 @@ def update_vendor_credit(
     )
     if credit is None:
         raise DomainError("Vendor credit not found", 404)
+    if credit.credit_type != VendorCreditType.CREDIT:
+        raise DomainError("Advanced payments cannot be edited as credit notes", 409)
     if credit.status != VendorCreditStatus.DRAFT:
         raise DomainError("Only draft vendor credits can be edited", 409)
     calculation = _credit_calculation(session, shop_id, payload)
@@ -865,6 +915,8 @@ def update_vendor_credit(
         "subject",
         "tax_level",
         "transaction_tax_id",
+        "transaction_gst_percent",
+        "order_discount_percent",
         "notes",
         "custom_fields",
     ):
@@ -872,6 +924,7 @@ def update_vendor_credit(
     for field in (
         "sub_total",
         "discount_amount",
+        "discount_scope",
         "adjustment",
         "tax_amount",
         "total",
@@ -945,9 +998,13 @@ def open_vendor_credit(
     )
     if credit is None:
         raise DomainError("Vendor credit not found", 404)
+    if credit.credit_type != VendorCreditType.CREDIT:
+        raise DomainError("Advanced payments cannot be opened as credit notes", 409)
     if credit.status != VendorCreditStatus.DRAFT:
         raise DomainError("Only draft vendor credits can be opened", 409)
     shop = require_shop(session, shop_id)
+    if credit.delivery_address_id is None:
+        raise DomainError("Vendor credit delivery address is required", 409)
     address = require_address(session, shop_id, credit.delivery_address_id)
     credit.shop_snapshot, credit.delivery_address_snapshot = document_snapshot(shop, address)
     credit.credits_remaining = credit.total
@@ -974,6 +1031,16 @@ def void_vendor_credit(session: Session, shop_id: int, credit_id: int) -> Vendor
     )
     if credit is None:
         raise DomainError("Vendor credit not found", 404)
+    if credit.credit_type == VendorCreditType.ADVANCE:
+        from app.services.advances import void_advance
+
+        advance_id = session.scalar(select(VendorAdvance.id).where(
+            VendorAdvance.shop_id == shop_id, VendorAdvance.credit_id == credit.id
+        ))
+        if advance_id is None:
+            raise DomainError("Advanced payment details not found", 409)
+        void_advance(session, shop_id, advance_id)
+        return credit
     if credit.status in (VendorCreditStatus.DRAFT, VendorCreditStatus.VOID):
         raise DomainError("Only open vendor credits can be voided", 409)
     active_allocation = session.scalar(

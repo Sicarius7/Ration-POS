@@ -400,7 +400,7 @@ def soft_delete_master(session: Session, model: type, shop_id: int, record_id: i
             Item.deleted_at.is_(None),
         )
     elif model is Vendor:
-        from app.models import Bill, PaymentMade, PurchaseOrder, VendorCredit
+        from app.models import Bill, PaymentMade, PurchaseOrder, VendorAdvance, VendorCredit
 
         for document_model in (
             PurchaseOrder,
@@ -418,6 +418,11 @@ def soft_delete_master(session: Session, model: type, shop_id: int, record_id: i
             )
             if exists is not None:
                 raise DomainError("Vendor is referenced by a posted transaction", 409)
+        if session.scalar(select(VendorAdvance.id).where(
+            VendorAdvance.shop_id == shop_id, VendorAdvance.vendor_id == record_id,
+            VendorAdvance.voided_at.is_(None),
+        ).limit(1)) is not None:
+            raise DomainError("Vendor is referenced by a posted transaction", 409)
     elif model is Account:
         from app.models import JournalLine
 

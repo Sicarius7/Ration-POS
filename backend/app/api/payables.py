@@ -8,6 +8,7 @@ from app.api.utils import model_dict
 from app.core.database import get_db
 from app.models import (
     Bill,
+    BillAdvanceAllocation,
     BillCreditAllocation,
     BillItem,
     BillStatus,
@@ -16,6 +17,9 @@ from app.models import (
     VendorCredit,
     VendorCreditItem,
     VendorCreditStatus,
+    VendorCreditType,
+    VendorAdvance,
+    VendorAdvanceRefund,
 )
 from app.schemas import (
     BillInput,
@@ -23,8 +27,11 @@ from app.schemas import (
     BillUpdateSettlementInput,
     PaymentInput,
     VendorCreditInput,
+    VendorAdvanceInput,
+    AdvanceRefundInput,
 )
 from app.services.common import DomainError, require_shop
+from app.services.advances import apply_advance, create_advance, refund_advance, void_advance
 from app.services.payables import (
     apply_credit_to_bill,
     create_bill,
@@ -64,6 +71,15 @@ def _bill_response(session: Session, bill: Bill) -> dict:
             ).order_by(BillCreditAllocation.id)
         ).all()
     ]
+    result["advance_allocations"] = [
+        model_dict(row)
+        for row in session.scalars(
+            select(BillAdvanceAllocation).where(
+                BillAdvanceAllocation.shop_id == bill.shop_id,
+                BillAdvanceAllocation.bill_id == bill.id,
+            ).order_by(BillAdvanceAllocation.id)
+        ).all()
+    ]
     result["payments"] = [
         model_dict(row)
         for row in session.scalars(
@@ -91,6 +107,24 @@ def _credit_response(session: Session, credit: VendorCredit) -> dict:
             ).order_by(VendorCreditItem.id)
         ).all()
     ]
+    if credit.credit_type == VendorCreditType.ADVANCE:
+        advance = session.scalar(select(VendorAdvance).where(
+            VendorAdvance.shop_id == credit.shop_id, VendorAdvance.credit_id == credit.id
+        ))
+        if advance is None:
+            raise DomainError("Advanced payment details not found", 409)
+        result["advance"] = model_dict(advance)
+    return result
+
+
+def _advance_response(session: Session, advance: VendorAdvance) -> dict:
+    credit = session.scalar(select(VendorCredit).where(
+        VendorCredit.shop_id == advance.shop_id, VendorCredit.id == advance.credit_id
+    ))
+    if credit is None:
+        raise DomainError("Advanced payment credit not found", 409)
+    result = model_dict(advance)
+    result["remaining"] = format(credit.credits_remaining, "f")
     return result
 
 
@@ -171,8 +205,8 @@ def settle_bill_endpoint(
     payload: BillUpdateSettlementInput,
     session: Session = Depends(get_db),
 ):
-    if (payload.payment is None) == (payload.credit_allocation is None):
-        raise DomainError("Provide exactly one payment or vendor-credit allocation", 422)
+    if sum(value is not None for value in (payload.payment, payload.credit_allocation, payload.advance_allocation)) != 1:
+        raise DomainError("Provide exactly one payment, credit allocation, or advance allocation", 422)
     with session.begin():
         if payload.payment is not None:
             if payload.payment.bill_id != bill_id:
@@ -182,11 +216,15 @@ def settle_bill_endpoint(
             session.flush()
             payment = post_payment(session, shop_id, payment.id)
             result = _payment_response(session, payment)
-        else:
+        elif payload.credit_allocation is not None:
             allocation = apply_credit_to_bill(
                 session, shop_id, bill_id, payload.credit_allocation
             )
             result = model_dict(allocation)
+        elif payload.advance_allocation is not None:
+            result = model_dict(apply_advance(session, shop_id, bill_id, payload.advance_allocation))
+        else:
+            raise DomainError("Advance allocation is required", 422)
     return result
 
 
@@ -196,6 +234,52 @@ def void_bill_endpoint(shop_id: int, bill_id: int, session: Session = Depends(ge
         bill = void_bill(session, shop_id, bill_id)
         response = _bill_response(session, bill)
     return response
+
+
+@router.post("/shops/{shop_id}/vendor-advances", status_code=201)
+def create_advance_endpoint(shop_id: int, payload: VendorAdvanceInput, session: Session = Depends(get_db)):
+    with session.begin():
+        return _advance_response(session, create_advance(session, shop_id, payload))
+
+
+@router.get("/shops/{shop_id}/vendor-advances")
+def list_advances(
+    shop_id: int, vendor_id: int | None = None,
+    limit: int = Query(default=50, ge=1, le=200), offset: int = Query(default=0, ge=0),
+    session: Session = Depends(get_db),
+):
+    require_shop(session, shop_id)
+    statement = select(VendorAdvance).where(VendorAdvance.shop_id == shop_id)
+    if vendor_id is not None:
+        statement = statement.where(VendorAdvance.vendor_id == vendor_id)
+    return [_advance_response(session, row) for row in session.scalars(statement.order_by(VendorAdvance.id.desc()).limit(limit).offset(offset)).all()]
+
+
+@router.get("/shops/{shop_id}/vendor-advances/{advance_id}")
+def get_advance(shop_id: int, advance_id: int, session: Session = Depends(get_db)):
+    advance = session.scalar(select(VendorAdvance).where(VendorAdvance.shop_id == shop_id, VendorAdvance.id == advance_id))
+    if advance is None:
+        raise DomainError("Vendor advance not found", 404)
+    result = _advance_response(session, advance)
+    result["allocations"] = [model_dict(row) for row in session.scalars(select(BillAdvanceAllocation).where(
+        BillAdvanceAllocation.shop_id == shop_id, BillAdvanceAllocation.advance_id == advance_id
+    ).order_by(BillAdvanceAllocation.id)).all()]
+    result["refunds"] = [model_dict(row) for row in session.scalars(select(VendorAdvanceRefund).where(
+        VendorAdvanceRefund.shop_id == shop_id, VendorAdvanceRefund.advance_id == advance_id
+    ).order_by(VendorAdvanceRefund.id)).all()]
+    return result
+
+
+@router.post("/shops/{shop_id}/vendor-advances/{advance_id}/refunds", status_code=201)
+def refund_advance_endpoint(shop_id: int, advance_id: int, payload: AdvanceRefundInput, session: Session = Depends(get_db)):
+    with session.begin():
+        return model_dict(refund_advance(session, shop_id, advance_id, payload))
+
+
+@router.post("/shops/{shop_id}/vendor-advances/{advance_id}/void")
+def void_advance_endpoint(shop_id: int, advance_id: int, session: Session = Depends(get_db)):
+    with session.begin():
+        return _advance_response(session, void_advance(session, shop_id, advance_id))
 
 
 @router.post("/shops/{shop_id}/payments-made", status_code=201)
@@ -278,10 +362,16 @@ def void_payment_endpoint(
 
 @router.post("/shops/{shop_id}/vendor-credits", status_code=201)
 def create_credit_endpoint(
-    shop_id: int, payload: VendorCreditInput, session: Session = Depends(get_db)
+    shop_id: int, payload: VendorCreditInput | VendorAdvanceInput, session: Session = Depends(get_db)
 ):
     with session.begin():
-        credit = create_vendor_credit(session, shop_id, payload)
+        if isinstance(payload, VendorAdvanceInput):
+            advance = create_advance(session, shop_id, payload)
+            credit = session.get(VendorCredit, advance.credit_id)
+            if credit is None:
+                raise DomainError("Advanced payment credit not found", 409)
+        else:
+            credit = create_vendor_credit(session, shop_id, payload)
         response = _credit_response(session, credit)
     return response
 

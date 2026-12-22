@@ -106,11 +106,11 @@ def update_shop(shop_id: int, payload: ShopUpdate, session: Session = Depends(ge
 
 @router.delete("/shops/{shop_id}", status_code=204)
 def delete_shop(shop_id: int, session: Session = Depends(get_db)):
-    from app.models import Bill, PaymentMade, PurchaseOrder, PurchaseReceive, VendorCredit
+    from app.models import Bill, PaymentMade, PurchaseOrder, PurchaseReceive, VendorAdvance, VendorCredit
 
     with session.begin():
         shop = require_shop(session, shop_id)
-        for model in (PurchaseOrder, PurchaseReceive, Bill, PaymentMade, VendorCredit):
+        for model in (PurchaseOrder, PurchaseReceive, Bill, PaymentMade, VendorCredit, VendorAdvance):
             if session.scalar(select(model.id).where(model.shop_id == shop_id).limit(1)) is not None:
                 raise DomainError("Shop has transactional records and cannot be deleted", 409)
         shop.deleted_at = datetime.now(timezone.utc)

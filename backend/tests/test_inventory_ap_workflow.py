@@ -13,6 +13,7 @@ from app.models import (
     JournalEntry,
     JournalLine,
     JournalKind,
+    MovementKind,
     PaymentMade,
     PaymentStatus,
     PurchaseOrder,
@@ -113,7 +114,7 @@ def _create_po(client, context):
     return sent.json()
 
 
-def test_partial_receives_update_stock_and_po_then_reverse_immutably(client):
+def test_partial_receives_update_po_without_changing_stock(client):
     context = _create_shop_vendor_item(client)
     po = _create_po(client, context)
     po_line_id = po["lines"][0]["id"]
@@ -141,6 +142,12 @@ def test_partial_receives_update_stock_and_po_then_reverse_immutably(client):
     )
     assert receive.status_code == 201, receive.text
     receive_id = receive.json()["id"]
+    db = client.app.state.test_sessions()
+    try:
+        db.add(InventoryBalance(shop_id=shop_id, item_id=context["item_id"], on_hand=Decimal("3")))
+        db.commit()
+    finally:
+        db.close()
     posted = client.post(
         f"/api/v1/shops/{shop_id}/purchase-receives/{receive_id}/receive"
     )
@@ -156,8 +163,9 @@ def test_partial_receives_update_stock_and_po_then_reverse_immutably(client):
             )
         )
         po_row = db.scalar(select(PurchaseOrder).where(PurchaseOrder.id == po["id"]))
-        assert balance.on_hand == Decimal("7.0000")
+        assert balance.on_hand == Decimal("3.0000")
         assert po_row.status == PurchaseOrderStatus.PARTIALLY_RECEIVED
+        assert db.scalars(select(InventoryMovement)).all() == []
     finally:
         db.close()
 
@@ -171,35 +179,6 @@ def test_partial_receives_update_stock_and_po_then_reverse_immutably(client):
     )
     assert over_receive.status_code == 409
 
-    db = client.app.state.test_sessions()
-    try:
-        balance = db.scalar(
-            select(InventoryBalance).where(
-                InventoryBalance.shop_id == shop_id,
-                InventoryBalance.item_id == context["item_id"],
-            )
-        )
-        balance.on_hand = Decimal("6")
-        db.commit()
-    finally:
-        db.close()
-    blocked_cancel = client.post(
-        f"/api/v1/shops/{shop_id}/purchase-receives/{receive_id}/cancel"
-    )
-    assert blocked_cancel.status_code == 409
-
-    db = client.app.state.test_sessions()
-    try:
-        balance = db.scalar(
-            select(InventoryBalance).where(
-                InventoryBalance.shop_id == shop_id,
-                InventoryBalance.item_id == context["item_id"],
-            )
-        )
-        balance.on_hand = Decimal("7")
-        db.commit()
-    finally:
-        db.close()
     cancelled = client.post(
         f"/api/v1/shops/{shop_id}/purchase-receives/{receive_id}/cancel"
     )
@@ -219,13 +198,113 @@ def test_partial_receives_update_stock_and_po_then_reverse_immutably(client):
                 InventoryMovement.source_id == receive_id,
             )
         ).all()
-        assert balance.on_hand == Decimal("0.0000")
-        assert [movement.quantity_delta for movement in movements] == [
-            Decimal("7.0000"),
-            Decimal("-7.0000"),
-        ]
+        po_row = db.scalar(select(PurchaseOrder).where(PurchaseOrder.id == po["id"]))
+        assert balance.on_hand == Decimal("3.0000")
+        assert movements == []
+        assert po_row.status == PurchaseOrderStatus.SENT
+        assert client.get(f"/api/v1/shops/{shop_id}/purchase-orders/{po['id']}").json()["lines"][0]["received_qty"] == "0.0000"
     finally:
         db.close()
+
+
+def test_cancelling_legacy_receipt_preserves_inventory_history(client):
+    context = _create_shop_vendor_item(client)
+    po = _create_po(client, context)
+    shop_id = context["shop_id"]
+    base = f"/api/v1/shops/{shop_id}/purchase-receives"
+    response = client.post(base, json={
+        "purchase_order_id": po["id"], "received_date": "2026-12-02",
+        "lines": [{"purchase_order_item_id": po["lines"][0]["id"], "quantity_to_receive": "2"}],
+    })
+    assert response.status_code == 201, response.text
+    receipt = response.json()
+    assert client.post(f"{base}/{receipt['id']}/receive").status_code == 200
+    db = client.app.state.test_sessions()
+    try:
+        db.add(InventoryBalance(shop_id=shop_id, item_id=context["item_id"], on_hand=Decimal("2")))
+        db.add(InventoryMovement(
+            shop_id=shop_id, item_id=context["item_id"], source_type="PURCHASE_RECEIVE",
+            source_id=receipt["id"], source_line_id=receipt["lines"][0]["id"],
+            kind=MovementKind.RECEIPT, quantity_delta=Decimal("2"),
+        ))
+        db.commit()
+    finally:
+        db.close()
+    cancelled = client.post(f"{base}/{receipt['id']}/cancel")
+    assert cancelled.status_code == 200, cancelled.text
+    db = client.app.state.test_sessions()
+    try:
+        assert db.scalar(select(InventoryBalance.on_hand)) == Decimal("2.0000")
+        movements = db.scalars(select(InventoryMovement)).all()
+        assert len(movements) == 1
+        assert movements[0].quantity_delta == Decimal("2.0000")
+    finally:
+        db.close()
+
+
+def test_standalone_bill_can_be_edited_opened_and_voided_without_stock_changes(client):
+    context = _create_shop_vendor_item(client)
+    shop_id = context["shop_id"]
+    base = f"/api/v1/shops/{shop_id}/bills"
+    payload = {
+        "vendor_id": context["vendor_id"], "delivery_address_id": context["address_id"],
+        "bill_date": "2026-12-04", "tax_level": "ITEM",
+        "lines": [{"item_id": context["item_id"], "account_id": context["purchase_account_id"],
+                   "quantity": "15", "rate": "10"}],
+    }
+    created = client.post(base, json=payload)
+    assert created.status_code == 201, created.text
+    bill = created.json()
+    assert bill["purchase_order_id"] is None
+    assert Decimal(bill["total"]) == Decimal("177.00")
+    payload["purchase_order_id"] = None
+    payload["lines"][0]["quantity"] = "20"
+    updated = client.put(f"{base}/{bill['id']}", json=payload)
+    assert updated.status_code == 200, updated.text
+    assert Decimal(updated.json()["total"]) == Decimal("236.00")
+    opened = client.post(f"{base}/{bill['id']}/open")
+    assert opened.status_code == 200, opened.text
+    assert Decimal(opened.json()["balance_due"]) == Decimal("236.00")
+    voided = client.post(f"{base}/{bill['id']}/void")
+    assert voided.status_code == 200, voided.text
+    db = client.app.state.test_sessions()
+    try:
+        assert db.scalars(select(InventoryMovement)).all() == []
+        assert db.scalars(select(InventoryBalance)).all() == []
+    finally:
+        db.close()
+
+
+def test_bill_can_link_and_unlink_po_but_linked_validation_remains(client):
+    context = _create_shop_vendor_item(client)
+    po = _create_po(client, context)
+    base = f"/api/v1/shops/{context['shop_id']}/bills"
+    payload = {
+        "vendor_id": context["vendor_id"], "delivery_address_id": context["address_id"],
+        "bill_date": "2026-12-04", "tax_level": "TRANSACTION",
+        "lines": [{"item_id": context["item_id"], "account_id": context["purchase_account_id"],
+                   "quantity": "11", "rate": "10"}],
+    }
+    bill = client.post(base, json=payload)
+    assert bill.status_code == 201, bill.text
+    payload["purchase_order_id"] = po["id"]
+    assert client.put(f"{base}/{bill.json()['id']}", json=payload).status_code == 409
+    payload["lines"][0]["quantity"] = "10"
+    linked = client.put(f"{base}/{bill.json()['id']}", json=payload)
+    assert linked.status_code == 200, linked.text
+    payload["purchase_order_id"] = None
+    unlinked = client.put(f"{base}/{bill.json()['id']}", json=payload)
+    assert unlinked.status_code == 200, unlinked.text
+    assert unlinked.json()["purchase_order_id"] is None
+    payload["purchase_order_id"] = 99999
+    assert client.put(f"{base}/{bill.json()['id']}", json=payload).status_code == 422
+    other_vendor = client.post(
+        f"/api/v1/shops/{context['shop_id']}/masters/vendors", json={"name": "Other Vendor"}
+    )
+    assert other_vendor.status_code == 201
+    payload["purchase_order_id"] = po["id"]
+    payload["vendor_id"] = other_vendor.json()["id"]
+    assert client.put(f"{base}/{bill.json()['id']}", json=payload).status_code == 422
 
 
 def test_bill_mixed_settlement_payment_void_and_credit_restore(client):
@@ -485,6 +564,212 @@ def test_discounted_item_gst_bill_posts_to_input_gst(client):
         )
         assert gst_line is not None
         assert gst_line.debit == Decimal("16.20")
+
+
+def test_bill_percentage_snapshots_and_tax_calculation(client):
+    context = _create_shop_vendor_item(client)
+    base = f"/api/v1/shops/{context['shop_id']}/bills"
+    payload = {
+        "vendor_id": context["vendor_id"], "delivery_address_id": context["address_id"],
+        "bill_date": "2026-12-02", "tax_level": "ITEM", "discount_scope": "ITEM",
+        "lines": [{"item_id": context["item_id"], "account_id": context["purchase_account_id"],
+                   "quantity": "1", "rate": "100", "discount_percent": "10",
+                   "gst_rate_percent": "5"}],
+        "client_total": "94.50",
+    }
+    created = client.post(base, json=payload)
+    assert created.status_code == 201, created.text
+    bill = created.json()
+    assert Decimal(bill["tax_amount"]) == Decimal("4.50")
+    assert Decimal(bill["lines"][0]["gst_rate_percent"]) == Decimal("5")
+    payload.update({
+        "tax_level": "TRANSACTION", "transaction_gst_percent": "18",
+        "discount_scope": "ORDER", "order_discount_percent": "10",
+        "client_total": "106.20",
+    })
+    payload["lines"][0]["discount_percent"] = "0"
+    updated = client.put(f"{base}/{bill['id']}", json=payload)
+    assert updated.status_code == 200, updated.text
+    saved = client.get(f"{base}/{bill['id']}").json()
+    assert Decimal(saved["transaction_gst_percent"]) == Decimal("18")
+    assert Decimal(saved["order_discount_percent"]) == Decimal("10")
+    assert Decimal(saved["tax_amount"]) == Decimal("16.20")
+    assert Decimal(saved["total"]) == Decimal("106.20")
+    opened = client.post(f"{base}/{bill['id']}/open")
+    assert opened.status_code == 200, opened.text
+    assert Decimal(opened.json()["balance_due"]) == Decimal("106.20")
+    payload["transaction_gst_percent"] = "101"
+    assert client.post(base, json=payload).status_code == 422
+    payload["tax_level"] = "ITEM"
+    payload["transaction_gst_percent"] = "18"
+    assert client.post(base, json=payload).status_code == 422
+
+
+def test_vendor_credit_percentages_are_saved_and_posted(client):
+    context = _create_shop_vendor_item(client)
+    base = f"/api/v1/shops/{context['shop_id']}/vendor-credits"
+    payload = {
+        "vendor_id": context["vendor_id"], "delivery_address_id": context["address_id"],
+        "credit_date": "2026-12-03", "tax_level": "ITEM", "discount_scope": "ITEM",
+        "lines": [{"item_id": context["item_id"], "account_id": context["purchase_account_id"],
+                   "quantity": "2", "rate": "100", "discount_percent": "10",
+                   "gst_rate_percent": "5"}],
+        "client_total": "189.00",
+    }
+    created = client.post(base, json=payload)
+    assert created.status_code == 201, created.text
+    credit = created.json()
+    assert Decimal(credit["total"]) == Decimal("189.00")
+    assert Decimal(credit["tax_amount"]) == Decimal("9.00")
+    assert Decimal(credit["lines"][0]["discount_percent"]) == Decimal("10")
+    assert Decimal(credit["lines"][0]["gst_rate_percent"]) == Decimal("5")
+    opened = client.post(f"{base}/{credit['id']}/open")
+    assert opened.status_code == 200, opened.text
+    assert Decimal(opened.json()["credits_remaining"]) == Decimal("189.00")
+    with client.app.state.test_sessions() as session:
+        journal_lines = session.scalars(
+            select(JournalLine).join(JournalEntry, JournalLine.journal_entry_id == JournalEntry.id)
+            .where(JournalEntry.source_type == "VENDOR_CREDIT", JournalEntry.source_id == credit["id"])
+        ).all()
+        assert sum(line.debit for line in journal_lines) == Decimal("189.00")
+        assert sum(line.credit for line in journal_lines) == Decimal("189.00")
+        assert session.scalars(select(InventoryMovement)).all() == []
+
+    payload["discount_scope"] = "ORDER"
+    payload["lines"][0]["discount_percent"] = "0"
+    payload["order_discount_percent"] = "10"
+    payload["client_total"] = "189.00"
+    draft = client.post(base, json=payload)
+    assert draft.status_code == 201, draft.text
+    assert Decimal(draft.json()["discount_amount"]) == Decimal("20.00")
+    payload["tax_level"] = "TRANSACTION"
+    payload["transaction_gst_percent"] = "18"
+    payload["client_total"] = "212.40"
+    updated = client.put(f"{base}/{draft.json()['id']}", json=payload)
+    assert updated.status_code == 200, updated.text
+    saved = client.get(f"{base}/{draft.json()['id']}").json()
+    assert Decimal(saved["transaction_gst_percent"]) == Decimal("18")
+    assert Decimal(saved["order_discount_percent"]) == Decimal("10")
+    assert Decimal(saved["tax_amount"]) == Decimal("32.40")
+    assert Decimal(saved["total"]) == Decimal("212.40")
+    assert client.post(f"{base}/{draft.json()['id']}/open").status_code == 200
+    payload["transaction_gst_percent"] = "101"
+    assert client.post(base, json=payload).status_code == 422
+    payload["transaction_gst_percent"] = "18"
+    payload["lines"][0]["discount_percent"] = "10"
+    assert client.post(base, json=payload).status_code == 422
+
+
+def test_vendor_credit_legacy_fixed_discount_still_works(client):
+    context = _create_shop_vendor_item(client)
+    base = f"/api/v1/shops/{context['shop_id']}/vendor-credits"
+    payload = {
+        "vendor_id": context["vendor_id"], "delivery_address_id": context["address_id"],
+        "credit_date": "2026-12-03", "tax_level": "TRANSACTION", "discount_amount": "5.13",
+        "lines": [{"item_id": context["item_id"], "account_id": context["purchase_account_id"],
+                   "quantity": "1", "rate": "100"}],
+    }
+    created = client.post(base, json=payload)
+    assert created.status_code == 201, created.text
+    assert created.json()["discount_scope"] == "ORDER"
+    updated = client.put(f"{base}/{created.json()['id']}", json=payload)
+    assert updated.status_code == 200, updated.text
+    assert Decimal(updated.json()["total"]) == Decimal("94.87")
+    opened = client.post(f"{base}/{created.json()['id']}/open")
+    assert opened.status_code == 200, opened.text
+
+
+def test_vendor_advance_can_be_applied_refunded_and_restored_on_bill_void(client):
+    context = _create_shop_vendor_item(client)
+    shop_id = context["shop_id"]
+    base = f"/api/v1/shops/{shop_id}"
+    advance = client.post(f"{base}/vendor-credits", json={
+        "credit_type": "ADVANCE",
+        "vendor_id": context["vendor_id"], "amount": "100", "payment_date": "2026-12-01",
+        "payment_mode": "CASH", "paid_through_account_id": context["cash_account_id"],
+    })
+    assert advance.status_code == 201, advance.text
+    credit = advance.json()
+    credit_id = credit["id"]
+    advance_id = credit["advance"]["id"]
+    assert credit["credit_type"] == "ADVANCE"
+    assert credit["status"] == "OPEN"
+    assert Decimal(credit["credits_remaining"]) == 100
+    assert any(row["id"] == credit_id for row in client.get(f"{base}/vendor-credits").json())
+    assert client.post(f"{base}/vendor-credits/{credit_id}/open").status_code == 409
+    bill = client.post(f"{base}/bills", json={
+        "vendor_id": context["vendor_id"], "delivery_address_id": context["address_id"],
+        "bill_date": "2026-12-02", "tax_level": "TRANSACTION",
+        "lines": [{"item_id": context["item_id"], "account_id": context["purchase_account_id"],
+                   "quantity": "1", "rate": "60"}],
+    })
+    assert bill.status_code == 201, bill.text
+    bill_id = bill.json()["id"]
+    assert client.post(f"{base}/bills/{bill_id}/open").status_code == 200
+    applied = client.post(f"{base}/bills/{bill_id}/settlements", json={
+        "credit_allocation": {"vendor_credit_id": credit_id, "amount": "60"},
+    })
+    assert applied.status_code == 200, applied.text
+    assert Decimal(client.get(f"{base}/bills/{bill_id}").json()["balance_due"]) == 0
+    assert Decimal(client.get(f"{base}/vendor-advances/{advance_id}").json()["remaining"]) == 40
+    assert Decimal(client.get(f"{base}/vendor-credits/{credit_id}").json()["credits_remaining"]) == 40
+    assert client.post(f"{base}/vendor-advances/{advance_id}/void").status_code == 409
+    assert client.post(f"{base}/vendor-advances/{advance_id}/refunds", json={
+        "amount": "41", "refund_date": "2026-12-03", "received_account_id": context["cash_account_id"],
+    }).status_code == 409
+    refund = client.post(f"{base}/vendor-advances/{advance_id}/refunds", json={
+        "amount": "10", "refund_date": "2026-12-03", "received_account_id": context["cash_account_id"],
+    })
+    assert refund.status_code == 201, refund.text
+    assert client.post(f"{base}/bills/{bill_id}/void").status_code == 200
+    detail = client.get(f"{base}/vendor-advances/{advance_id}").json()
+    assert Decimal(detail["remaining"]) == 90
+    restored_credit = client.get(f"{base}/vendor-credits/{credit_id}").json()
+    assert Decimal(restored_credit["credits_remaining"]) == 90
+    assert restored_credit["status"] == "PARTIALLY_APPLIED"
+    assert detail["allocations"][0]["reversed_at"] is not None
+    assert len(detail["refunds"]) == 1
+    with client.app.state.test_sessions() as session:
+        entries = session.scalars(select(JournalEntry).where(JournalEntry.shop_id == shop_id)).all()
+        for entry in entries:
+            lines = session.scalars(select(JournalLine).where(JournalLine.journal_entry_id == entry.id)).all()
+            assert sum(line.debit for line in lines) == sum(line.credit for line in lines)
+        original = next(entry for entry in entries if entry.source_type == "VENDOR_ADVANCE")
+        original_lines = session.execute(
+            select(Account.system_key, JournalLine.debit, JournalLine.credit)
+            .join(Account, Account.id == JournalLine.account_id)
+            .where(JournalLine.journal_entry_id == original.id)
+        ).all()
+        assert ("VENDOR_ADVANCES", Decimal("100.00"), Decimal("0.00")) in original_lines
+        assert ("CASH", Decimal("0.00"), Decimal("100.00")) in original_lines
+        assert session.scalars(select(InventoryMovement)).all() == []
+
+
+def test_vendor_advance_rejects_cross_vendor_and_voids_unused(client):
+    context = _create_shop_vendor_item(client)
+    base = f"/api/v1/shops/{context['shop_id']}"
+    other = client.post(f"{base}/masters/vendors", json={"name": "Other Vendor"}).json()
+    advance = client.post(f"{base}/vendor-advances", json={
+        "vendor_id": other["id"], "amount": "20", "payment_date": "2026-12-01",
+        "payment_mode": "CASH", "paid_through_account_id": context["cash_account_id"],
+    })
+    assert advance.status_code == 201, advance.text
+    advance_id = advance.json()["id"]
+    bill = client.post(f"{base}/bills", json={
+        "vendor_id": context["vendor_id"], "delivery_address_id": context["address_id"],
+        "bill_date": "2026-12-02", "tax_level": "TRANSACTION",
+        "lines": [{"account_id": context["purchase_account_id"], "quantity": 1, "rate": 20}],
+    })
+    assert bill.status_code == 201, bill.text
+    bill_id = bill.json()["id"]
+    assert client.post(f"{base}/bills/{bill_id}/open").status_code == 200
+    assert client.post(f"{base}/bills/{bill_id}/settlements", json={
+        "advance_allocation": {"advance_id": advance_id, "amount": 10},
+    }).status_code == 422
+    credit_id = advance.json()["credit_id"]
+    assert client.post(f"{base}/vendor-credits/{credit_id}/void").status_code == 200
+    assert client.get(f"{base}/vendor-credits/{credit_id}").json()["status"] == "VOID"
+    assert client.post(f"{base}/vendor-advances/{advance_id}/void").status_code == 409
 
 
 def test_items_can_be_archived_listed_and_restored(client):

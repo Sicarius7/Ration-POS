@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNo
 import { api, dateLabel, json, money, shopPath, text, type Row } from "./api";
 
 type Screen = "overview" | "items" | "orders" | "receives" | "bills" | "payments" | "credits" | "directory" | "master-data";
-type ModalKind = "shop" | "item" | "vendor" | "order" | "receive" | "bill" | "payment" | "apply-credit" | "credit" | "address" | "master-category" | "master-brand" | "master-manufacturer" | "master-unit" | "master-account" | "master-tax" | "master-shipment-preference" | null;
+type ModalKind = "shop" | "item" | "vendor" | "order" | "receive" | "bill" | "payment" | "apply-credit" | "credit" | "advance" | "refund-advance" | "address" | "master-category" | "master-brand" | "master-manufacturer" | "master-unit" | "master-account" | "master-tax" | "master-shipment-preference" | null;
 type MasterCollection = "vendors" | "manufacturers" | "brands" | "categories" | "units" | "accounts" | "taxCodes" | "shipmentPreferences";
 type MasterRecords = Record<MasterCollection, Row[]>;
 type DocumentKind = "order" | "receive" | "bill" | "payment" | "credit";
@@ -40,8 +40,8 @@ const emptyData: DataSet = {
 const navigation: { id: Screen; label: string; icon: string; group: string }[] = [
   { id: "overview", label: "Overview", icon: "grid", group: "Workspace" },
   { id: "items", label: "Items", icon: "box", group: "Workspace" },
-  { id: "orders", label: "Purchase orders", icon: "cart", group: "Purchasing" },
-  { id: "receives", label: "Receiving", icon: "receive", group: "Purchasing" },
+  // { id: "orders", label: "Purchase orders", icon: "cart", group: "Purchasing" },
+  // { id: "receives", label: "Receiving", icon: "receive", group: "Purchasing" },
   { id: "bills", label: "Bills", icon: "receipt", group: "Payables" },
   { id: "payments", label: "Payments", icon: "credit", group: "Payables" },
   { id: "credits", label: "Vendor credits", icon: "rotate", group: "Payables" },
@@ -53,6 +53,18 @@ const today = () => new Date().toISOString().slice(0, 10);
 let documentLineSequence = 0;
 const nextDocumentLineId = () => `line-${++documentLineSequence}`;
 const roundCurrency = (amount: number) => Math.round((amount + Number.EPSILON) * 100) / 100;
+function allocateAmount(total: number, weights: number[]): number[] {
+  const weightTotal = weights.reduce((sum, weight) => sum + weight, 0);
+  let accumulatedWeight = 0;
+  let allocated = 0;
+  return weights.map((weight) => {
+    accumulatedWeight += weight;
+    const cumulative = weightTotal ? roundCurrency(total * accumulatedWeight / weightTotal) : 0;
+    const share = roundCurrency(cumulative - allocated);
+    allocated = cumulative;
+    return share;
+  });
+}
 const limitDecimalPlaces = (value: string) => {
   if (/e/i.test(value)) {
     const numericValue = Number(value);
@@ -120,6 +132,7 @@ function App() {
   const [editingItem, setEditingItem] = useState<Row | null>(null);
   const [editingDocument, setEditingDocument] = useState<DocumentEdit>(null);
   const [selectedBill, setSelectedBill] = useState<Row | null>(null);
+  const [selectedAdvance, setSelectedAdvance] = useState<Row | null>(null);
   const [detailRecord, setDetailRecord] = useState<{ title: string; row: Row } | null>(null);
   const [search, setSearch] = useState("");
   const [mobileNav, setMobileNav] = useState(false);
@@ -226,7 +239,7 @@ function App() {
 
   const openModal = (kind: ModalKind) => {
     setError("");
-    if (kind && kind !== "shop" && kind !== "apply-credit") {
+    if (kind && kind !== "shop" && kind !== "apply-credit" && kind !== "apply-advance" && kind !== "refund-advance") {
       setEditingMaster(null);
       setEditingItem(null);
       setEditingDocument(null);
@@ -247,6 +260,7 @@ function App() {
     setEditingDocument(null);
     setModal(null);
     setSelectedBill(null);
+    setSelectedAdvance(null);
   };
   const selectedNav = navigation.find((item) => item.id === screen);
   const editDocument = (kind: DocumentKind, row: Row) => {
@@ -307,7 +321,7 @@ function App() {
           <Icon name="chevron" size={15} />
         </div>
         <nav className="side-nav">
-          {(["Workspace", "Purchasing", "Payables", "Manage"] as const).map((group) => (
+          {(["Workspace", "Payables", "Manage"] as const).map((group) => (
             <div className="nav-group" key={group}>
               <span className="nav-heading">{group}</span>
               {navigation.filter((entry) => entry.group === group).map((entry) => (
@@ -349,7 +363,7 @@ function App() {
           {loading && !data.shops.length ? <div className="loading-state"><div className="loader" /><span>Preparing your workspace…</span></div>
             : !shopId ? <ShopWelcome onCreate={() => openModal("shop")} />
               : pageForm ? <WorkspaceFormPage title={pageTitle} subtitle={editingMaster || editingItem || editingDocument ? "Update this shop record and save your changes." : modalSubtitle(pageForm)} editing={Boolean(editingMaster || editingItem || editingDocument)} onBack={() => { setPageForm(null); setEditingMaster(null); setEditingItem(null); setEditingDocument(null); }}>
-                <WorkspaceForm kind={pageForm} data={data} shopId={shopId} busy={busy} initialBill={selectedBill} initialMaster={editingMaster} initialItem={editingItem} initialDocument={editingDocument} onRefresh={() => refresh(shopId)} onSubmit={(label, action) => void run(label, action)} />
+                <WorkspaceForm kind={pageForm} data={data} shopId={shopId} busy={busy} initialBill={selectedBill} initialAdvance={selectedAdvance} initialMaster={editingMaster} initialItem={editingItem} initialDocument={editingDocument} onRefresh={() => refresh(shopId)} onSubmit={(label, action) => void run(label, action)} />
               </WorkspaceFormPage>
               : <>
                 <div className="page-heading">
@@ -357,6 +371,7 @@ function App() {
                     <p>{screen === "overview" ? "A clear view of what's moving, what's due, and what's next." : subtitleFor(screen)}</p></div>
                   <div className="heading-actions">
                     {screen === "overview" && <button className="button button-quiet" onClick={() => void refresh(shopId)}><Icon name="rotate" size={16} /> Refresh</button>}
+                    {screen === "credits" && <button className="button button-quiet" onClick={() => openModal("advance")}><Icon name="plus" size={17} />New advanced payment</button>}
                     {actions[screen] && <button className="button button-primary" onClick={() => openModal(actions[screen]!.kind)}><Icon name="plus" size={17} />{actions[screen]!.label}</button>}
                   </div>
                 </div>
@@ -372,10 +387,10 @@ function App() {
                   void run("Item archived", () => api(`${shopPath(shopId)}/items/${item.id}`, { method: "DELETE" }));
                 }} onRestore={(id) => void run("Item restored", () => api(`${shopPath(shopId)}/items/${id}/restore`, { method: "POST" }))} />}
                 {screen === "orders" && <OrdersPage data={data} search={search} onView={(title, row) => setDetailRecord({ title, row })} onEdit={(row) => editDocument("order", row)} onSend={(id) => void run("Purchase order sent", () => api(`${shopPath(shopId)}/purchase-orders/${id}/send`, { method: "POST" }))} onCancel={(id) => void run("Purchase order cancelled", () => api(`${shopPath(shopId)}/purchase-orders/${id}/cancel`, { method: "POST" }))} />}
-                {screen === "receives" && <ReceivesPage data={data} search={search} onView={(title, row) => setDetailRecord({ title, row })} onEdit={(row) => editDocument("receive", row)} onPost={(id) => void run("Stock updated from receipt", () => api(`${shopPath(shopId)}/purchase-receives/${id}/receive`, { method: "POST" }))} onCancel={(id) => void run("Receipt cancelled", () => api(`${shopPath(shopId)}/purchase-receives/${id}/cancel`, { method: "POST" }))} />}
+                {screen === "receives" && <ReceivesPage data={data} search={search} onView={(title, row) => setDetailRecord({ title, row })} onEdit={(row) => editDocument("receive", row)} onPost={(id) => void run("Receipt posted", () => api(`${shopPath(shopId)}/purchase-receives/${id}/receive`, { method: "POST" }))} onCancel={(id) => void run("Receipt cancelled", () => api(`${shopPath(shopId)}/purchase-receives/${id}/cancel`, { method: "POST" }))} />}
                 {screen === "bills" && <BillsPage data={data} search={search} onView={(title, row) => setDetailRecord({ title, row })} onEdit={(row) => editDocument("bill", row)} onOpen={(id) => void run("Bill opened", () => api(`${shopPath(shopId)}/bills/${id}/open`, json("POST")))} onVoid={(id) => void run("Bill voided", () => api(`${shopPath(shopId)}/bills/${id}/void`, { method: "POST" }))} onPay={(bill) => { setSelectedBill(bill); openModal("payment"); }} onApplyCredit={(bill) => { setSelectedBill(bill); openModal("apply-credit"); }} />}
                 {screen === "payments" && <PaymentsPage data={data} search={search} onView={(title, row) => setDetailRecord({ title, row })} onEdit={(row) => editDocument("payment", row)} onVoid={(id) => void run("Payment voided", () => api(`${shopPath(shopId)}/payments-made/${id}/void`, { method: "POST" }))} onPost={(id) => void run("Payment posted", () => api(`${shopPath(shopId)}/payments-made/${id}/paid`, { method: "POST" }))} />}
-                {screen === "credits" && <CreditsPage data={data} search={search} onView={(title, row) => setDetailRecord({ title, row })} onEdit={(row) => editDocument("credit", row)} onOpen={(id) => void run("Vendor credit opened", () => api(`${shopPath(shopId)}/vendor-credits/${id}/open`, { method: "POST" }))} onVoid={(id) => void run("Vendor credit voided", () => api(`${shopPath(shopId)}/vendor-credits/${id}/void`, { method: "POST" }))} />}
+                {screen === "credits" && <CreditsPage data={data} search={search} onView={(title, row) => setDetailRecord({ title, row })} onViewAdvance={(row) => { void api<Row>(`${shopPath(shopId)}/vendor-advances/${row.id}`).then((detail) => setDetailRecord({ title: "Advanced payment", row: detail })).catch((caught: unknown) => setError(caught instanceof Error ? caught.message : "Could not load advanced payment")); }} onRefund={(row) => { setSelectedAdvance(row); openModal("refund-advance"); }} onEdit={(row) => editDocument("credit", row)} onOpen={(id) => void run("Vendor credit opened", () => api(`${shopPath(shopId)}/vendor-credits/${id}/open`, { method: "POST" }))} onVoid={(id) => { if (window.confirm("Void this credit and reverse its accounting entry?")) void run("Vendor credit voided", () => api(`${shopPath(shopId)}/vendor-credits/${id}/void`, { method: "POST" })); }} />}
                 {screen === "directory" && <DirectoryPage data={data} search={search} onView={(title, row) => setDetailRecord({ title, row })} onEditVendor={(row) => {
                   setError("");
                   setEditingMaster({ kind: "vendor", row });
@@ -415,7 +430,7 @@ function App() {
           if (newShopId) { setShopId(newShopId); localStorage.setItem("ration-shop-id", String(newShopId)); }
           await refresh(newShopId);
         })} />
-          : shopId !== null ? <WorkspaceForm kind={modal} data={data} shopId={shopId} busy={busy} initialBill={selectedBill} initialMaster={null} initialItem={null} initialDocument={null} onRefresh={() => refresh(shopId)} onSubmit={(label, action) => void run(label, action)} /> : null}
+          : shopId !== null ? <WorkspaceForm kind={modal} data={data} shopId={shopId} busy={busy} initialBill={selectedBill} initialAdvance={selectedAdvance} initialMaster={null} initialItem={null} initialDocument={null} onRefresh={() => refresh(shopId)} onSubmit={(label, action) => void run(label, action)} /> : null}
       </Modal>}
     </div>
   );
@@ -424,14 +439,14 @@ function App() {
 function subtitleFor(screen: Screen) {
   const descriptions: Record<Screen, string> = {
     overview: "", items: "Your goods catalog, organized and ready for every purchase.", orders: "Create orders, track delivery, and keep your vendor commitments clear.",
-    receives: "Record partial deliveries and keep on-hand stock in sync.", bills: "Track vendor invoices, balances, and what needs attention.", payments: "Every outgoing payment, tied back to its bill.", credits: "Vendor credits available to apply against open bills.", directory: "The people and places behind your purchasing workflow.", "master-data": "Manage the shared records used across your shop.",
+    receives: "Record partial deliveries without changing stock.", bills: "Track vendor invoices, balances, and what needs attention.", payments: "Every outgoing payment, tied back to its bill.", credits: "Credit notes and advanced payments available to settle bills.", directory: "The people and places behind your purchasing workflow.", "master-data": "Manage the shared records used across your shop.",
   };
   return descriptions[screen];
 }
 
 function ShopWelcome({ onCreate }: { onCreate: () => void }) {
   return <section className="welcome-card"><div className="welcome-visual"><div className="welcome-circle circle-one" /><div className="welcome-circle circle-two" /><div className="welcome-box"><Icon name="box" size={36} /></div><span className="welcome-spark spark-one">✦</span><span className="welcome-spark spark-two">✳</span></div>
-    <div className="welcome-copy"><span className="eyebrow">YOUR NEW WORKSPACE</span><h2>Let’s get your shop set up.</h2><p>Create a shop to start managing your goods, purchase orders, stock receipts, and vendor bills in one place.</p><button className="button button-primary" onClick={onCreate}><Icon name="plus" size={17} /> Set up your shop</button></div></section>;
+    <div className="welcome-copy"><span className="eyebrow">YOUR NEW WORKSPACE</span><h2>Let’s get your shop set up.</h2><p>Create a shop to start managing your goods, purchase orders, purchase receipts, and vendor bills in one place.</p><button className="button button-primary" onClick={onCreate}><Icon name="plus" size={17} /> Set up your shop</button></div></section>;
 }
 
 function WorkspaceFormPage({ title, subtitle, editing, onBack, children }: { title: string; subtitle: string; editing: boolean; onBack: () => void; children: ReactNode }) {
@@ -451,7 +466,7 @@ function Dashboard({ data, counts, navigate, openModal }: {
   const recent: (Row & { _kind: string; _date: unknown; _label: unknown; _amount: unknown })[] = [
     ...data.bills.map((row) => ({ ...row, _kind: "Bill", _date: row.bill_date, _label: row.bill_number, _amount: row.total })),
     ...data.orders.map((row) => ({ ...row, _kind: "Purchase order", _date: row.order_date, _label: row.po_number, _amount: row.total })),
-    ...data.receives.map((row) => ({ ...row, _kind: "Stock receipt", _date: row.received_date, _label: row.receive_number, _amount: null })),
+    ...data.receives.map((row) => ({ ...row, _kind: "Purchase receipt", _date: row.received_date, _label: row.receive_number, _amount: null })),
   ].sort((a, b) => String(b._date ?? "").localeCompare(String(a._date ?? ""))).slice(0, 5);
   const monthly = Array.from({ length: 6 }, (_, index) => {
     const date = new Date();
@@ -467,7 +482,7 @@ function Dashboard({ data, counts, navigate, openModal }: {
   const shortcuts: { label: string; detail: string; icon: string; kind: "item" | "order" | "receive" | "bill" }[] = [
     { label: "Add an item", detail: "Grow your catalog", icon: "box", kind: "item" },
     { label: "Create purchase order", detail: "Order from a vendor", icon: "cart", kind: "order" },
-    { label: "Receive stock", detail: "Log a delivery", icon: "receive", kind: "receive" },
+    { label: "Record delivery", detail: "Log a delivery", icon: "receive", kind: "receive" },
     { label: "Record a bill", detail: "Track an invoice", icon: "receipt", kind: "bill" },
   ];
   return <>
@@ -518,14 +533,14 @@ function ItemsPage({ data, archivedItems, search, onView, onEdit, onDelete, onRe
       <button type="button" role="tab" aria-selected={!isArchived} className={!isArchived ? "item-view-tab item-view-tab-active" : "item-view-tab"} onClick={() => setView("active")}>Active <small>{data.items.length}</small></button>
       <button type="button" role="tab" aria-selected={isArchived} className={isArchived ? "item-view-tab item-view-tab-active" : "item-view-tab"} onClick={() => setView("archived")}>Archived <small>{archivedItems.length}</small></button>
     </div>
-    <section className="panel table-panel"><PanelTitle title={isArchived ? "Archived items" : "Goods catalog"} detail={isArchived ? "Restore archived items to return them to the active catalog." : "Items available to purchase and receive into stock"} count={rows.length} /><Table columns={["Item", "SKU", "Category", "Unit", "Purchase cost", "Status", "Actions"]} empty={rows.length === 0 ? isArchived ? "No archived items." : "No items yet. Add a goods item to begin your catalog." : undefined}>
+    <section className="panel table-panel"><PanelTitle title={isArchived ? "Archived items" : "Goods catalog"} detail={isArchived ? "Restore archived items to return them to the active catalog." : "Items available for purchase documents"} count={rows.length} /><Table columns={["Item", "SKU", "Category", "Unit", "Purchase cost", "Status", "Actions"]} empty={rows.length === 0 ? isArchived ? "No archived items." : "No items yet. Add a goods item to begin your catalog." : undefined}>
       {rows.map((item) => <RecordRow key={item.id} row={item} title={isArchived ? "Archived item" : "Item"} onOpen={onView}><td><div className="product-cell"><span className="product-thumb"><Icon name="box" size={19} /></span><div><strong>{value(item, "name")}</strong><small>{value(item, "item_type", "SINGLE_ITEM").replaceAll("_", " ")}</small></div></div></td><td className="mono">{value(item, "sku")}</td><td>{text(data.categories.find((row) => Number(row.id) === Number(item.category_id))?.name)}</td><td>{text(data.units.find((row) => Number(row.id) === Number(item.unit_id))?.abbreviation)}</td><td className="amount-cell">{item.purchase_info_enabled ? money(item.cost_price) : "—"}</td><td><span className={`status ${isArchived ? "status-muted" : "status-success"}`}><i />{isArchived ? "Archived" : "Active"}</span></td><td><RowActions>{isArchived ? <button onClick={() => onRestore(Number(item.id))}>Unarchive</button> : <><button onClick={() => onEdit(item)}>Edit</button><button className="danger-action" onClick={() => onDelete(item)}>Archive</button></>}</RowActions></td></RecordRow>)}
     </Table></section></>;
 }
 
 function OrdersPage({ data, search, onView, onEdit, onSend, onCancel }: { data: DataSet; search: string; onView: (title: string, row: Row) => void; onEdit: (row: Row) => void; onSend: (id: number) => void; onCancel: (id: number) => void }) {
   const rows = data.orders.filter((row) => `${row.po_number} ${vendorName(data.vendors, row.vendor_id)} ${row.status}`.toLowerCase().includes(search.toLowerCase()));
-  return <><div className="summary-strip"><span><strong>{data.orders.length}</strong> purchase orders</span><span><strong>{data.orders.filter((row) => row.status === "DRAFT").length}</strong> drafts</span><span><strong>{data.orders.filter((row) => row.status === "PARTIALLY_RECEIVED").length}</strong> partially received</span><span className="strip-note">Order → receive → stock</span></div>
+  return <><div className="summary-strip"><span><strong>{data.orders.length}</strong> purchase orders</span><span><strong>{data.orders.filter((row) => row.status === "DRAFT").length}</strong> drafts</span><span><strong>{data.orders.filter((row) => row.status === "PARTIALLY_RECEIVED").length}</strong> partially received</span><span className="strip-note">Orders and receipts do not change stock</span></div>
     <section className="panel table-panel"><PanelTitle title="Purchase orders" detail="Track vendor orders from draft through delivery" count={rows.length} /><Table columns={["Order", "Vendor", "Order date", "Delivery", "Total", "Status", "Actions"]} empty={rows.length === 0 ? "No purchase orders match this view." : undefined}>
       {rows.map((row) => <RecordRow key={row.id} row={row} title="Purchase order" onOpen={onView}><td><strong className="table-primary">{value(row, "po_number")}</strong><small className="table-secondary">{value(row, "reference_number")}</small></td><td>{vendorName(data.vendors, row.vendor_id)}</td><td>{dateLabel(row.order_date)}</td><td>{dateLabel(row.delivery_date)}</td><td className="amount-cell">{money(row.total)}</td><td><Status status={row.status} /></td><td><RowActions>{row.status === "DRAFT" && <><button onClick={() => onEdit(row)}>Edit</button><button onClick={() => onSend(Number(row.id))}>Send order</button></>}{["SENT", "PARTIALLY_RECEIVED"].includes(activeStatus(row.status)) && <button className="danger-action" onClick={() => onCancel(Number(row.id))}>Cancel</button>}</RowActions></td></RecordRow>)}
     </Table></section></>;
@@ -533,9 +548,9 @@ function OrdersPage({ data, search, onView, onEdit, onSend, onCancel }: { data: 
 
 function ReceivesPage({ data, search, onView, onEdit, onPost, onCancel }: { data: DataSet; search: string; onView: (title: string, row: Row) => void; onEdit: (row: Row) => void; onPost: (id: number) => void; onCancel: (id: number) => void }) {
   const rows = data.receives.filter((row) => `${row.receive_number} ${row.status} ${row.tracking_number ?? ""}`.toLowerCase().includes(search.toLowerCase()));
-  return <><div className="info-banner"><span className="info-banner-icon"><Icon name="receive" /></span><span><strong>Stock changes when a receipt is posted.</strong><small>Draft receipts are safe to review. Posting updates per-shop stock and the purchase order quantities together.</small></span></div>
+  return <><div className="info-banner"><span className="info-banner-icon"><Icon name="receive" /></span><span><strong>Receipts do not change stock.</strong><small>Posting records received quantities against the purchase order only.</small></span></div>
     <section className="panel table-panel"><PanelTitle title="Purchase receipts" detail="Partial deliveries are supported—remaining quantities stay open" count={rows.length} /><Table columns={["Receipt", "Purchase order", "Received date", "Tracking", "Status", "Actions"]} empty={rows.length === 0 ? "No receipts yet. Start from a sent purchase order." : undefined}>
-      {rows.map((row) => <RecordRow key={row.id} row={row} title="Purchase receipt" onOpen={onView}><td><strong className="table-primary">{value(row, "receive_number")}</strong></td><td className="mono">PO #{text(row.purchase_order_id)}</td><td>{dateLabel(row.received_date)}</td><td>{value(row, "tracking_number")}</td><td><Status status={row.status} /></td><td><RowActions>{row.status === "DRAFT" && <><button onClick={() => onEdit(row)}>Edit</button><button onClick={() => onPost(Number(row.id))}>Post receipt</button><button className="danger-action" onClick={() => onCancel(Number(row.id))}>Cancel</button></>}{row.status === "RECEIVED" && <button className="danger-action" onClick={() => onCancel(Number(row.id))}>Reverse receipt</button>}</RowActions></td></RecordRow>)}
+      {rows.map((row) => <RecordRow key={row.id} row={row} title="Purchase receipt" onOpen={onView}><td><strong className="table-primary">{value(row, "receive_number")}</strong></td><td className="mono">PO #{text(row.purchase_order_id)}</td><td>{dateLabel(row.received_date)}</td><td>{value(row, "tracking_number")}</td><td><Status status={row.status} /></td><td><RowActions>{row.status === "DRAFT" && <><button onClick={() => onEdit(row)}>Edit</button><button onClick={() => onPost(Number(row.id))}>Post receipt</button><button className="danger-action" onClick={() => onCancel(Number(row.id))}>Cancel</button></>}{row.status === "RECEIVED" && <button className="danger-action" onClick={() => onCancel(Number(row.id))}>Cancel receipt</button>}</RowActions></td></RecordRow>)}
     </Table></section></>;
 }
 
@@ -543,7 +558,7 @@ function BillsPage({ data, search, onView, onEdit, onOpen, onVoid, onPay, onAppl
   const rows = data.bills.filter((row) => `${row.bill_number} ${vendorName(data.vendors, row.vendor_id)} ${row.status}`.toLowerCase().includes(search.toLowerCase()));
   return <><div className="summary-strip"><span><strong>{data.bills.length}</strong> bills</span><span><strong>{data.bills.filter((row) => row.status === "DRAFT").length}</strong> drafts</span><span><strong>{rows.filter((row) => Number(row.balance_due) > 0 && !["DRAFT", "VOID"].includes(activeStatus(row.status))).length}</strong> with balance due</span><span className="strip-note">Open a bill to post payable entries</span></div>
     <section className="panel table-panel"><PanelTitle title="Vendor bills" detail="Open bills, review balances, and settle with payment or credits" count={rows.length} /><Table columns={["Bill", "Vendor", "Bill date", "Due date", "Total", "Balance due", "Status", "Actions"]} empty={rows.length === 0 ? "No bills recorded yet." : undefined}>
-      {rows.map((row) => <RecordRow key={row.id} row={row} title="Vendor bill" onOpen={onView}><td><strong className="table-primary">{value(row, "bill_number")}</strong><small className="table-secondary">PO #{text(row.purchase_order_id)}</small></td><td>{vendorName(data.vendors, row.vendor_id)}</td><td>{dateLabel(row.bill_date)}</td><td>{dateLabel(row.due_date)}</td><td className="amount-cell">{money(row.total)}</td><td className="amount-cell balance-cell">{money(row.balance_due)}</td><td><Status status={row.status} /></td><td><RowActions>{row.status === "DRAFT" && <><button onClick={() => onEdit(row)}>Edit</button><button onClick={() => onOpen(Number(row.id))}>Open bill</button></>}{["OPEN", "PARTIALLY_PAID"].includes(activeStatus(row.status)) && <button onClick={() => onPay(row)}>Record payment</button>}{["OPEN", "PARTIALLY_PAID"].includes(activeStatus(row.status)) && data.credits.some((credit) => Number(credit.vendor_id) === Number(row.vendor_id) && activeStatus(credit.status) === "OPEN" && Number(credit.credits_remaining) > 0) && <button onClick={() => onApplyCredit(row)}>Apply credit</button>}{!["VOID", "DRAFT"].includes(activeStatus(row.status)) && !hasPaidPayment(row) && <button className="danger-action" onClick={() => onVoid(Number(row.id))}>Void bill</button>}</RowActions></td></RecordRow>)}
+      {rows.map((row) => <RecordRow key={row.id} row={row} title="Vendor bill" onOpen={onView}><td><strong className="table-primary">{value(row, "bill_number")}</strong><small className="table-secondary">{row.purchase_order_id == null ? "No purchase order" : `PO #${text(row.purchase_order_id)}`}</small></td><td>{vendorName(data.vendors, row.vendor_id)}</td><td>{dateLabel(row.bill_date)}</td><td>{dateLabel(row.due_date)}</td><td className="amount-cell">{money(row.total)}</td><td className="amount-cell balance-cell">{money(row.balance_due)}</td><td><Status status={row.status} /></td><td><RowActions>{row.status === "DRAFT" && <><button onClick={() => onEdit(row)}>Edit</button><button onClick={() => onOpen(Number(row.id))}>Open bill</button></>}{["OPEN", "PARTIALLY_PAID"].includes(activeStatus(row.status)) && <button onClick={() => onPay(row)}>Record payment</button>}{["OPEN", "PARTIALLY_PAID"].includes(activeStatus(row.status)) && data.credits.some((credit) => Number(credit.vendor_id) === Number(row.vendor_id) && ["OPEN", "PARTIALLY_APPLIED"].includes(activeStatus(credit.status)) && Number(credit.credits_remaining) > 0) && <button onClick={() => onApplyCredit(row)}>Apply credit</button>}{!["VOID", "DRAFT"].includes(activeStatus(row.status)) && !hasPaidPayment(row) && <button className="danger-action" onClick={() => onVoid(Number(row.id))}>Void bill</button>}</RowActions></td></RecordRow>)}
     </Table></section></>;
 }
 
@@ -559,11 +574,19 @@ function hasPaidPayment(bill: Row) {
   return Array.isArray(bill.payments) && bill.payments.some((payment) => activeStatus((payment as Row).status) === "PAID");
 }
 
-function CreditsPage({ data, search, onView, onEdit, onOpen, onVoid }: { data: DataSet; search: string; onView: (title: string, row: Row) => void; onEdit: (row: Row) => void; onOpen: (id: number) => void; onVoid: (id: number) => void }) {
-  const rows = data.credits.filter((row) => `${row.credit_note_number} ${vendorName(data.vendors, row.vendor_id)} ${row.status}`.toLowerCase().includes(search.toLowerCase()));
+function CreditsPage({ data, search, onView, onViewAdvance, onRefund, onEdit, onOpen, onVoid }: { data: DataSet; search: string; onView: (title: string, row: Row) => void; onViewAdvance: (row: Row) => void; onRefund: (row: Row) => void; onEdit: (row: Row) => void; onOpen: (id: number) => void; onVoid: (id: number) => void }) {
+  const [type, setType] = useState<"CREDIT" | "ADVANCE">("CREDIT");
+  const rows = data.credits.filter((row) => row.credit_type === type && `${row.credit_note_number} ${vendorName(data.vendors, row.vendor_id)} ${row.status}`.toLowerCase().includes(search.toLowerCase()));
   return <><div className="summary-strip"><span><strong>{data.credits.length}</strong> vendor credits</span><span><strong>{money(data.credits.reduce((sum, row) => sum + Number(row.credits_remaining ?? 0), 0))}</strong> available balance</span><span className="strip-note">Apply credits during bill settlement</span></div>
-    <section className="panel table-panel"><PanelTitle title="Vendor credits" detail="Credit notes and the balances available to settle bills" count={rows.length} /><Table columns={["Credit note", "Vendor", "Credit date", "Total", "Available", "Status", "Actions"]} empty={rows.length === 0 ? "No vendor credits yet." : undefined}>
-      {rows.map((row) => <RecordRow key={row.id} row={row} title="Vendor credit" onOpen={onView}><td><strong className="table-primary">{value(row, "credit_note_number")}</strong><small className="table-secondary">{value(row, "subject")}</small></td><td>{vendorName(data.vendors, row.vendor_id)}</td><td>{dateLabel(row.credit_date)}</td><td className="amount-cell">{money(row.total)}</td><td className="amount-cell balance-cell">{money(row.credits_remaining)}</td><td><Status status={row.status} /></td><td><RowActions>{row.status === "DRAFT" && <><button onClick={() => onEdit(row)}>Edit</button><button onClick={() => onOpen(Number(row.id))}>Open credit</button></>}{row.status === "OPEN" && <button className="danger-action" onClick={() => onVoid(Number(row.id))}>Void credit</button>}</RowActions></td></RecordRow>)}
+    <div className="item-view-tabs" role="tablist" aria-label="Vendor credit type">
+      <button type="button" role="tab" aria-selected={type === "CREDIT"} className={type === "CREDIT" ? "item-view-tab item-view-tab-active" : "item-view-tab"} onClick={() => setType("CREDIT")}>Credit notes</button>
+      <button type="button" role="tab" aria-selected={type === "ADVANCE"} className={type === "ADVANCE" ? "item-view-tab item-view-tab-active" : "item-view-tab"} onClick={() => setType("ADVANCE")}>Advanced payments</button>
+    </div>
+    <section className="panel table-panel"><PanelTitle title={type === "ADVANCE" ? "Advanced payments" : "Credit notes"} detail="Balances available to settle bills" count={rows.length} /><Table columns={["Number", "Vendor", "Date", "Total", "Available", "Status", "Actions"]} empty={rows.length === 0 ? "No records match this view." : undefined}>
+      {rows.map((row) => {
+        const advance = row.credit_type === "ADVANCE" && row.advance && typeof row.advance === "object" ? { ...(row.advance as Row), remaining: row.credits_remaining } : null;
+        return <RecordRow key={row.id} row={row} title="Vendor credit" onOpen={advance ? () => onViewAdvance(advance) : onView}><td><strong className="table-primary">{value(row, "credit_note_number")}</strong><small className="table-secondary">{value(row, "subject")}</small></td><td>{vendorName(data.vendors, row.vendor_id)}</td><td>{dateLabel(row.credit_date)}</td><td className="amount-cell">{money(row.total)}</td><td className="amount-cell balance-cell">{money(row.credits_remaining)}</td><td><Status status={row.status} /></td><td><RowActions>{row.status === "DRAFT" && <><button onClick={() => onEdit(row)}>Edit</button><button onClick={() => onOpen(Number(row.id))}>Open credit</button></>}{advance && Number(row.credits_remaining) > 0 && <button onClick={() => onRefund(advance)}>Record refund</button>}{row.status === "OPEN" && Number(row.credits_remaining) === Number(row.total) && <button className="danger-action" onClick={() => onVoid(Number(row.id))}>Void {advance ? "advanced payment" : "credit"}</button>}</RowActions></td></RecordRow>;
+      })}
     </Table></section></>;
 }
 
@@ -734,7 +757,7 @@ function ShopForm({ busy, onSubmit }: { busy: boolean; onSubmit: (payload: Recor
 type FormKind = Exclude<ModalKind, "shop" | null>;
 type MasterEdit = { kind: FormKind; row: Row } | null;
 
-function WorkspaceForm({ kind, data, shopId, busy, initialBill, initialMaster, initialItem, initialDocument, onRefresh, onSubmit }: { kind: FormKind; data: DataSet; shopId: number; busy: boolean; initialBill: Row | null; initialMaster: MasterEdit; initialItem: Row | null; initialDocument: DocumentEdit; onRefresh: () => Promise<void>; onSubmit: (label: string, action: () => Promise<unknown>) => void }) {
+function WorkspaceForm({ kind, data, shopId, busy, initialBill, initialAdvance, initialMaster, initialItem, initialDocument, onRefresh, onSubmit }: { kind: FormKind; data: DataSet; shopId: number; busy: boolean; initialBill: Row | null; initialAdvance: Row | null; initialMaster: MasterEdit; initialItem: Row | null; initialDocument: DocumentEdit; onRefresh: () => Promise<void>; onSubmit: (label: string, action: () => Promise<unknown>) => void }) {
   const base = shopPath(shopId);
   const [vendorId, setVendorId] = useState(initialMaster?.kind === "vendor" ? String(initialMaster.row.id) : String(initialDocument?.row.vendor_id ?? ""));
   const [orderId, setOrderId] = useState(initialDocument && ["receive", "bill"].includes(initialDocument.kind) ? String(initialDocument.row.purchase_order_id ?? "") : "");
@@ -758,6 +781,7 @@ function WorkspaceForm({ kind, data, shopId, busy, initialBill, initialMaster, i
     })) : [{ client_id: nextDocumentLineId(), item_id: "", account_id: "", quantity: "1", rate: "0", discount_percent: "0", tax_code_id: "", gst_rate_percent: "18" }];
   });
   const [openBillNow, setOpenBillNow] = useState(false);
+  const [creditDiscountEdited, setCreditDiscountEdited] = useState(false);
   const [fields, setFields] = useState<Record<string, string>>(() => ({
     name: "", sku: "", category_id: "", brand_id: "", brand_new_name: "", manufacturer_id: "", manufacturer_new_name: "", unit_id: "", unit_name: "", unit_abbreviation: "", gst_rate_percent: "18",
     item_type: "SINGLE_ITEM", identifiers: "", length_cm: "", width_cm: "", height_cm: "", weight_kg: "",
@@ -826,16 +850,16 @@ function WorkspaceForm({ kind, data, shopId, busy, initialBill, initialMaster, i
       adjustment: value(initialDocument.row, "adjustment", "0"),
       discount_amount: value(initialDocument.row, "discount_amount", "0"),
       discount_scope: value(initialDocument.row, "discount_scope", "NONE") === "NONE" ? "ORDER" : value(initialDocument.row, "discount_scope", "ORDER"),
-      order_discount: initialDocument.kind === "order" || initialDocument.kind === "bill"
-        ? String(initialDocument.kind === "order" && initialDocument.row.order_discount_percent != null
+      order_discount: ["order", "bill", "credit"].includes(initialDocument.kind)
+        ? String(initialDocument.row.order_discount_percent != null
           ? initialDocument.row.order_discount_percent
           : Number(initialDocument.row.sub_total)
-            ? Number((Number(initialDocument.kind === "bill" ? initialDocument.row.discount_amount ?? 0 : initialDocument.row.order_discount ?? 0) * 100 / Number(initialDocument.row.sub_total)).toFixed(2))
+            ? Number((Number(initialDocument.kind === "order" ? initialDocument.row.order_discount ?? 0 : initialDocument.row.discount_amount ?? 0) * 100 / Number(initialDocument.row.sub_total)).toFixed(2))
             : 0)
         : value(initialDocument.row, "order_discount", "0"),
       tax_level: value(initialDocument.row, "tax_level", "TRANSACTION"),
       transaction_tax_id: value(initialDocument.row, "transaction_tax_id", ""),
-      transaction_gst_percent: String(initialDocument.row.transaction_gst_percent ?? data.taxCodes.find((code) => Number(code.id) === Number(initialDocument.row.transaction_tax_id))?.rate_percent ?? "18"),
+      transaction_gst_percent: String(initialDocument.row.transaction_gst_percent ?? data.taxCodes.find((code) => Number(code.id) === Number(initialDocument.row.transaction_tax_id))?.rate_percent ?? (["bill", "credit"].includes(initialDocument.kind) ? "0" : "18")),
       shipment_preference_id: value(initialDocument.row, "shipment_preference_id", ""),
       terms_and_conditions: value(initialDocument.row, "terms_and_conditions", ""),
       payment_terms: value(initialDocument.row, "payment_terms", "DUE_ON_RECEIPT"),
@@ -859,7 +883,7 @@ function WorkspaceForm({ kind, data, shopId, busy, initialBill, initialMaster, i
   const selectedOrder = data.orders.find((order) => Number(order.id) === Number(orderId));
   const orderLines = Array.isArray(selectedOrder?.lines) ? selectedOrder.lines as Row[] : [];
   const selectedBill = initialBill ?? data.bills.find((bill) => Number(bill.id) === Number(billId));
-  const billVendorId = Number(selectedOrder?.vendor_id ?? selectedBill?.vendor_id ?? vendorId);
+  const billVendorId = Number(kind === "bill" ? vendorId : selectedBill?.vendor_id ?? vendorId);
   const eligibleCredits = data.credits.filter((credit) =>
     Number(credit.vendor_id) === billVendorId &&
     ["OPEN", "PARTIALLY_APPLIED"].includes(activeStatus(credit.status)) &&
@@ -869,20 +893,22 @@ function WorkspaceForm({ kind, data, shopId, busy, initialBill, initialMaster, i
   useEffect(() => {
     if (!addressId && defaultAddress) setAddressId(String(defaultAddress.id));
   }, [addressId, defaultAddress]);
-  useEffect(() => {
-    if (kind === "bill" && !initialDocument && orderId && orderLines.length > 0) {
-      setLines(orderLines.map((line) => ({
+  const selectBillOrder = (id: string) => {
+    setOrderId(id);
+    const order = data.orders.find((row) => Number(row.id) === Number(id));
+    if (order && Array.isArray(order.lines)) {
+      setLines((order.lines as Row[]).map((line) => ({
         client_id: nextDocumentLineId(),
         item_id: String(line.item_id),
         account_id: String(line.account_id),
         quantity: String(Math.max(0, Number(line.quantity) - Number(line.billed_qty ?? 0))),
         rate: String(line.rate),
         discount_percent: String(line.discount_percent ?? 0),
-        tax_code_id: "",
-        gst_rate_percent: String(data.items.find((item) => Number(item.id) === Number(line.item_id))?.gst_rate_percent ?? "18"),
+        tax_code_id: String(line.tax_code_id ?? ""),
+        gst_rate_percent: String(line.gst_rate_percent ?? data.items.find((item) => Number(item.id) === Number(line.item_id))?.gst_rate_percent ?? "18"),
       })));
     }
-  }, [kind, orderId]);
+  };
 
   const addLine = () => setLines((previous) => [...previous, { client_id: nextDocumentLineId(), item_id: "", account_id: "", quantity: "1", rate: "0", discount_percent: "0", tax_code_id: "", gst_rate_percent: "18" }]);
   const updateLine = (index: number, key: string, val: string) => setLines((previous) => previous.map((line, at) => at === index ? { ...line, [key]: val } : line));
@@ -892,17 +918,26 @@ function WorkspaceForm({ kind, data, shopId, busy, initialBill, initialMaster, i
     (1 - (fields.discount_scope === "ITEM" ? Number(line.discount_percent) || 0 : 0) / 100)
   ));
   const lineTotal = roundCurrency(lineAmounts.reduce((sum, amount) => sum + amount, 0));
+  const preserveCreditDiscount = initialDocument?.kind === "credit" &&
+    initialDocument.row.order_discount_percent == null && Number(initialDocument.row.discount_amount) > 0 &&
+    fields.discount_scope === "ORDER" && !creditDiscountEdited;
   const orderDiscountAmount = fields.discount_scope === "ORDER"
-    ? roundCurrency(lineTotal * Number(fields.order_discount || 0) / 100)
+    ? preserveCreditDiscount
+      ? Number(initialDocument?.row.discount_amount)
+      : roundCurrency(lineTotal * Number(fields.order_discount || 0) / 100)
     : 0;
   const taxableSubtotal = roundCurrency(Math.max(0, lineTotal - orderDiscountAmount));
   const orderDiscountFactor = lineTotal > 0 ? taxableSubtotal / lineTotal : 1;
-  const lineGstAmounts = lines.map((_line, index) => fields.tax_level === "ITEM"
+  const itemGstAmounts = lines.map((_line, index) => fields.tax_level === "ITEM"
     ? roundCurrency(lineAmounts[index] * (Number(lines[index].gst_rate_percent) || 0) / 100 * orderDiscountFactor)
     : 0);
   const totalGst = fields.tax_level === "TRANSACTION"
     ? roundCurrency(taxableSubtotal * (Number(fields.transaction_gst_percent) || 0) / 100)
-    : roundCurrency(lineGstAmounts.reduce((sum, amount) => sum + amount, 0));
+    : roundCurrency(itemGstAmounts.reduce((sum, amount) => sum + amount, 0));
+  const allocatedDiscounts = allocateAmount(orderDiscountAmount, lineAmounts);
+  const lineGstAmounts = fields.tax_level === "TRANSACTION"
+    ? allocateAmount(totalGst, lineAmounts.map((amount, index) => Math.max(0, amount - allocatedDiscounts[index])))
+    : itemGstAmounts;
   const cleanLines = () => lines.map((line) => ({
     item_id: Number(line.item_id),
     account_id: Number(line.account_id || purchaseAccount?.id || inventoryAccount?.id),
@@ -910,7 +945,7 @@ function WorkspaceForm({ kind, data, shopId, busy, initialBill, initialMaster, i
     rate: Number(line.rate),
     discount_percent: fields.discount_scope === "ITEM" ? Number(line.discount_percent || 0) : 0,
     tax_code_id: fields.tax_level === "ITEM" && kind !== "order" ? optionalNumber(line.tax_code_id) : null,
-    ...(kind === "order" ? { gst_rate_percent: Number(line.gst_rate_percent) } : {}),
+    ...(["order", "bill", "credit"].includes(kind) ? { gst_rate_percent: Number(line.gst_rate_percent) } : {}),
   }));
   const ensureLines = () => {
     if (lines.length === 0) throw new Error("Add at least one line item.");
@@ -1049,7 +1084,7 @@ function WorkspaceForm({ kind, data, shopId, busy, initialBill, initialMaster, i
       <Field label="Description" wide><textarea value={fields.description} onChange={(event) => set("description", event.target.value)} placeholder="Optional item details" /></Field>
     </div>
     {!initialItem && <div className="image-upload-grid"><Field label="Front image"><input type="file" accept="image/png,image/jpeg,image/webp" onChange={(event) => { setImageError(""); setItemImages((current) => ({ ...current, front: event.target.files?.[0] ?? null })); }} /></Field><Field label="Rear image"><input type="file" accept="image/png,image/jpeg,image/webp" onChange={(event) => { setImageError(""); setItemImages((current) => ({ ...current, rear: event.target.files?.[0] ?? null })); }} /></Field><Field label="Other images"><input type="file" accept="image/png,image/jpeg,image/webp" multiple onChange={(event) => { const selected = Array.from(event.target.files ?? []); setImageError(selected.length + Number(Boolean(itemImages.front)) + Number(Boolean(itemImages.rear)) > 15 ? "The item cannot have more than 15 images total." : ""); setItemImages((current) => ({ ...current, other: selected })); }} /></Field></div>}{imageError && <p className="inline-form-error">{imageError}</p>}
-    <div className="form-note"><Icon name="box" size={15} /> Goods item · Stock is tracked from posted purchase receipts. {initialItem ? "Images are unchanged when editing item details." : "Images must be PNG, JPEG, or WebP, up to 5 MB each."}</div><FormFooter busy={busy} submit={initialItem ? "Save changes" : "Add item"} />
+    <div className="form-note"><Icon name="box" size={15} /> Goods item · Purchase documents do not update stock. {initialItem ? "Images are unchanged when editing item details." : "Images must be PNG, JPEG, or WebP, up to 5 MB each."}</div><FormFooter busy={busy} submit={initialItem ? "Save changes" : "Add item"} />
     </form>
     {inlineMaster && <Modal title={`Create ${masterLabel(inlineMaster)}`} subtitle="Create it here and it will be selected for this item." onClose={() => setInlineMaster(null)}>
       <form className="form-body" onSubmit={(event) => void createInlineMaster(event)}>
@@ -1083,7 +1118,7 @@ function WorkspaceForm({ kind, data, shopId, busy, initialBill, initialMaster, i
     await api(`${base}/purchase-orders${editing ? `/${initialDocument.row.id}` : ""}`, json(editing ? "PUT" : "POST", payload));
   }, initialDocument?.kind === "order" ? "Purchase order updated" : "Purchase order created")}>
     <div className="form-grid"><Field label="Vendor" required><VendorSelect value={vendorId} vendors={data.vendors} onChange={(id) => setVendorId(id)} /></Field><Field label="Deliver to" required><AddressSelect value={addressId} addresses={vendorAddresses} onChange={setAddressId} /></Field><Field label="Order date" required><input type="date" required value={fields.order_date} onChange={(event) => set("order_date", event.target.value)} /></Field><Field label="Expected delivery"><input type="date" min={fields.order_date} value={fields.delivery_date} onChange={(event) => set("delivery_date", event.target.value)} /></Field><Field label="Reference number"><input value={fields.reference_number} onChange={(event) => set("reference_number", event.target.value)} placeholder="Optional" /></Field><Field label="Payment terms"><PaymentTermsSelect value={fields.payment_terms} onChange={(val) => set("payment_terms", val)} /></Field><Field label="Shipment preference"><select value={fields.shipment_preference_id} onChange={(event) => set("shipment_preference_id", event.target.value)}><option value="">No preference</option>{data.shipmentPreferences.map((preference) => <option key={preference.id} value={preference.id}>{value(preference, "name")}</option>)}</select></Field></div>
-    <LineEditor lines={lines} items={data.items} accounts={data.accounts} taxCodes={data.taxCodes} taxLevel={fields.tax_level} purchaseAccount={purchaseAccount} inventoryAccount={inventoryAccount} updateLine={updateLine} removeLine={removeLine} addLine={addLine} editableGst showGstAmounts={fields.tax_level === "ITEM"} showDiscount={fields.discount_scope === "ITEM"} lineGstAmounts={lineGstAmounts} settings={<div className="form-grid line-settings">
+    <LineEditor lines={lines} items={data.items} accounts={data.accounts} taxCodes={data.taxCodes} taxLevel={fields.tax_level} purchaseAccount={purchaseAccount} inventoryAccount={inventoryAccount} updateLine={updateLine} removeLine={removeLine} addLine={addLine} editableGst showGstAmounts showDiscount={fields.discount_scope === "ITEM"} lineGstAmounts={lineGstAmounts} allocatedDiscounts={allocatedDiscounts} settings={<div className="form-grid line-settings">
       <Field label="Tax calculation"><select value={fields.tax_level} onChange={(event) => set("tax_level", event.target.value)}><option value="ITEM">Item level</option><option value="TRANSACTION">Transaction level</option></select></Field>
       <Field label="Discount scope"><select value={fields.discount_scope} onChange={(event) => set("discount_scope", event.target.value)}><option value="ORDER">Whole order</option><option value="ITEM">Per line</option></select></Field>
       {fields.discount_scope === "ORDER" && <Field label="Order discount (%)"><NumberInput min={0} max={100} value={fields.order_discount} onChange={(next) => set("order_discount", next)} /></Field>}
@@ -1113,16 +1148,15 @@ function WorkspaceForm({ kind, data, shopId, busy, initialBill, initialMaster, i
       const receive = await api<Row>(`${base}/purchase-receives`, json("POST", receivePayload));
       await api(`${base}/purchase-receives/${receive.id}/receive`, { method: "POST" });
     }
-  }, initialDocument?.kind === "receive" ? "Receipt draft updated" : "Stock receipt posted")}>
+  }, initialDocument?.kind === "receive" ? "Receipt draft updated" : "Purchase receipt posted")}>
     <div className="form-grid"><Field label="Purchase order" required wide><select required value={orderId} onChange={(event) => setOrderId(event.target.value)}><option value="">Choose an open purchase order</option>{data.orders.filter((order) => ["SENT", "PARTIALLY_RECEIVED"].includes(activeStatus(order.status))).map((order) => <option key={order.id} value={order.id}>{value(order, "po_number")} · {vendorName(data.vendors, order.vendor_id)}</option>)}</select></Field><Field label="Date received" required><input type="date" required value={fields.received_date} onChange={(event) => set("received_date", event.target.value)} /></Field><Field label="Tracking number"><input value={fields.tracking_number} onChange={(event) => set("tracking_number", event.target.value)} /></Field><Field label="Tracking URL"><input type="url" value={fields.tracking_url} onChange={(event) => set("tracking_url", event.target.value)} placeholder="https://" /></Field></div>
     {orderId && <div className="receive-lines"><div className="line-heading"><strong>Quantities received</strong><span>Enter this delivery only</span></div>{orderLines.map((line) => { const remaining = Math.max(0, Number(line.quantity) - Number(line.received_qty ?? 0)); return <div key={line.id} className="receive-line"><div><strong>{itemName(data.items, line.item_id)}</strong><small>{remaining} remaining of {text(line.quantity)}</small></div><NumberInput ariaLabel={`Quantity received for ${itemName(data.items, line.item_id)}`} min={0} max={remaining} value={fields[`receive_${line.id}`] ?? ""} onChange={(next) => set(`receive_${line.id}`, next)} placeholder="0" /></div>; })}</div>}
-    <div className="form-note"><Icon name="spark" size={15} /> {initialDocument?.kind === "receive" ? "Save changes to this draft before posting it." : "This action posts the receipt immediately and updates on-hand stock."}</div><FormFooter busy={busy} submit={initialDocument?.kind === "receive" ? "Save changes" : "Post stock receipt"} />
+    <div className="form-note"><Icon name="spark" size={15} /> {initialDocument?.kind === "receive" ? "Save changes to this draft before posting it." : "This posts the receipt and updates purchase order quantities, not stock."}</div><FormFooter busy={busy} submit={initialDocument?.kind === "receive" ? "Save changes" : "Post receipt"} />
   </form>;
 
   if (kind === "bill") return <form className="form-body form-body-wide" onSubmit={(event) => submitForm(event, async () => {
     ensureLines();
-    const order = data.orders.find((candidate) => Number(candidate.id) === Number(orderId));
-    if (!order || !addressId) throw new Error("A purchase order and shop delivery address are required.");
+    if (!vendorId || !addressId) throw new Error("A vendor and shop delivery address are required.");
     const creditAmount = Number(fields.initial_credit_amount || 0);
     if (openBillNow && creditAmount > 0) {
       const selectedCredit = eligibleCredits.find((credit) => Number(credit.id) === Number(fields.initial_credit_id));
@@ -1131,10 +1165,11 @@ function WorkspaceForm({ kind, data, shopId, busy, initialBill, initialMaster, i
     }
     const editing = initialDocument?.kind === "bill";
     const bill = await api<Row>(`${base}/bills${editing ? `/${initialDocument.row.id}` : ""}`, json(editing ? "PUT" : "POST", {
-      vendor_id: Number(order.vendor_id), purchase_order_id: Number(orderId), delivery_address_id: Number(addressId),
+      vendor_id: Number(vendorId), purchase_order_id: optionalNumber(orderId), delivery_address_id: Number(addressId),
       order_number: optional(fields.order_number), bill_date: fields.bill_date, due_date: optional(fields.due_date),
       payment_terms: fields.payment_terms, subject: optional(fields.subject), tax_level: fields.tax_level,
       transaction_tax_id: fields.tax_level === "TRANSACTION" ? optionalNumber(fields.transaction_tax_id) : null,
+      transaction_gst_percent: fields.tax_level === "TRANSACTION" ? Number(fields.transaction_gst_percent) : null,
       discount_scope: fields.discount_scope, order_discount: 0, order_discount_percent: fields.discount_scope === "ORDER" ? Number(fields.order_discount || 0) : null, adjustment: Number(fields.adjustment || 0),
       notes: optional(fields.notes), lines: cleanLines().map(({ discount_percent, ...line }) => ({ ...line, discount_percent })),
       pdf_template_id: initialDocument?.kind === "bill" ? initialDocument.row.pdf_template_id ?? null : null,
@@ -1144,7 +1179,7 @@ function WorkspaceForm({ kind, data, shopId, busy, initialBill, initialMaster, i
     if (openBillNow) {
       const paymentAmount = Number(fields.initial_payment || 0);
       const payments = paymentAmount > 0 ? [{
-        vendor_id: Number(order.vendor_id), bill_id: Number(bill.id), payment_amount: paymentAmount,
+        vendor_id: Number(vendorId), bill_id: Number(bill.id), payment_amount: paymentAmount,
         payment_date: fields.bill_date, payment_mode: fields.payment_mode,
         paid_through_account_id: Number(fields.paid_through_account_id || bankAccount?.id || cashAccount?.id),
         reference_number: optional(fields.reference_number),
@@ -1155,12 +1190,17 @@ function WorkspaceForm({ kind, data, shopId, busy, initialBill, initialMaster, i
       await api(`${base}/bills/${bill.id}/open`, json("POST", { payments, credit_allocations }));
     }
   }, initialDocument?.kind === "bill" ? "Bill updated" : openBillNow ? "Bill opened" : "Bill draft created")}>
-    <div className="form-grid"><Field label="Purchase order" required wide><select required value={orderId} onChange={(event) => { setOrderId(event.target.value); const order = data.orders.find((row) => Number(row.id) === Number(event.target.value)); if (order) setVendorId(String(order.vendor_id)); }}><option value="">Choose a sent or received purchase order</option>{data.orders.filter((order) => ["SENT", "PARTIALLY_RECEIVED", "RECEIVED"].includes(activeStatus(order.status))).map((order) => <option key={order.id} value={order.id}>{value(order, "po_number")} · {vendorName(data.vendors, order.vendor_id)}</option>)}</select></Field><Field label="Bill date" required><input type="date" required value={fields.bill_date} onChange={(event) => set("bill_date", event.target.value)} /></Field><Field label="Due date"><input type="date" min={fields.bill_date} value={fields.due_date} onChange={(event) => set("due_date", event.target.value)} /></Field><Field label="Order / invoice number"><input value={fields.order_number} onChange={(event) => set("order_number", event.target.value)} placeholder="Vendor's invoice reference" /></Field><Field label="Payment terms"><PaymentTermsSelect value={fields.payment_terms} onChange={(val) => set("payment_terms", val)} /></Field><Field label="Subject"><input value={fields.subject} onChange={(event) => set("subject", event.target.value)} maxLength={250} placeholder="Optional subject" /></Field><Field label="Tax calculation"><select value={fields.tax_level} onChange={(event) => set("tax_level", event.target.value)}><option value="TRANSACTION">Transaction level</option><option value="ITEM">Item level</option></select></Field><Field label="Discount scope"><select value={fields.discount_scope} onChange={(event) => set("discount_scope", event.target.value)}><option value="NONE">No discount</option><option value="ITEM">Per line</option><option value="ORDER">Whole bill</option></select></Field>{fields.discount_scope === "ORDER" && <Field label="Order discount (%)"><NumberInput min={0} max={100} value={fields.order_discount} onChange={(next) => set("order_discount", next)} /></Field>}<Field label="Adjustment (+/-)"><NumberInput value={fields.adjustment} onChange={(next) => set("adjustment", next)} /></Field></div>
-    {fields.tax_level === "TRANSACTION" && <div className="form-grid"><Field label="Transaction GST"><TaxCodeSelect value={fields.transaction_tax_id} onChange={(val) => set("transaction_tax_id", val)} taxCodes={data.taxCodes} taxType="GST" /></Field></div>}
+    <div className="form-grid"><Field label="Vendor" required><VendorSelect value={vendorId} vendors={data.vendors} onChange={(id) => { setVendorId(id); setOrderId(""); set("initial_credit_id", ""); set("initial_credit_amount", ""); }} /></Field><Field label="Purchase order" wide><select value={orderId} onChange={(event) => selectBillOrder(event.target.value)}><option value="">No purchase order</option>{data.orders.filter((order) => Number(order.vendor_id) === Number(vendorId) && ["SENT", "PARTIALLY_RECEIVED", "RECEIVED"].includes(activeStatus(order.status))).map((order) => <option key={order.id} value={order.id}>{value(order, "po_number")}</option>)}</select></Field><Field label="Deliver to" required><AddressSelect value={addressId} addresses={vendorAddresses} onChange={setAddressId} /></Field><Field label="Bill date" required><input type="date" required value={fields.bill_date} onChange={(event) => set("bill_date", event.target.value)} /></Field><Field label="Due date"><input type="date" min={fields.bill_date} value={fields.due_date} onChange={(event) => set("due_date", event.target.value)} /></Field><Field label="Order / invoice number"><input value={fields.order_number} onChange={(event) => set("order_number", event.target.value)} placeholder="Vendor's invoice reference" /></Field><Field label="Payment terms"><PaymentTermsSelect value={fields.payment_terms} onChange={(val) => set("payment_terms", val)} /></Field><Field label="Subject"><input value={fields.subject} onChange={(event) => set("subject", event.target.value)} maxLength={250} placeholder="Optional subject" /></Field></div>
     {orderId && <div className="form-note"><Icon name="spark" size={15} /> Lines are prefilled from the purchase order; adjust quantity and rate to match this invoice.</div>}
-    <LineEditor lines={lines} items={data.items} accounts={data.accounts} taxCodes={data.taxCodes} taxLevel={fields.tax_level} purchaseAccount={purchaseAccount} inventoryAccount={inventoryAccount} updateLine={updateLine} removeLine={removeLine} addLine={addLine} showDiscount={fields.discount_scope === "ITEM"} />
-    {!orderId && <div className="form-note">Choose a purchase order to load its lines before creating this bill.</div>}
-    <TotalsPreview subtotal={lineTotal} adjustment={Number(fields.adjustment || 0)} discount={fields.discount_scope === "ORDER" ? lineTotal * Number(fields.order_discount || 0) / 100 : 0} />
+    <LineEditor lines={lines} items={data.items} accounts={data.accounts} taxCodes={data.taxCodes} taxLevel={fields.tax_level} purchaseAccount={purchaseAccount} inventoryAccount={inventoryAccount} updateLine={updateLine} removeLine={removeLine} addLine={addLine} editableGst showGstAmounts showDiscount={fields.discount_scope === "ITEM"} lineGstAmounts={lineGstAmounts} allocatedDiscounts={allocatedDiscounts} settings={<div className="form-grid line-settings">
+      <Field label="Tax calculation"><select value={fields.tax_level} onChange={(event) => set("tax_level", event.target.value)}><option value="ITEM">Item level</option><option value="TRANSACTION">Transaction level</option></select></Field>
+      <Field label="Discount scope"><select value={fields.discount_scope} onChange={(event) => set("discount_scope", event.target.value)}><option value="ORDER">Whole bill</option><option value="ITEM">Per line</option></select></Field>
+      {fields.discount_scope === "ORDER" && <Field label="Bill discount (%)"><NumberInput min={0} max={100} value={fields.order_discount} onChange={(next) => set("order_discount", next)} /></Field>}
+      {fields.tax_level === "TRANSACTION" && <Field label="Transaction GST (%)"><NumberInput required min={0} max={100} value={fields.transaction_gst_percent} onChange={(next) => set("transaction_gst_percent", next)} /></Field>}
+      <Field label="Adjustment (+/-)"><NumberInput value={fields.adjustment} onChange={(next) => set("adjustment", next)} /></Field>
+    </div>} />
+    {!orderId && <div className="form-note">Add items directly, or optionally select a purchase order to prefill them.</div>}
+    <TotalsPreview subtotal={lineTotal} adjustment={Number(fields.adjustment || 0)} discount={orderDiscountAmount} tax={totalGst} includeTax />
     <Field label="Internal notes"><textarea value={fields.notes} onChange={(event) => set("notes", event.target.value)} /></Field>
     <div className="settlement-box"><label className="toggle-row"><input type="checkbox" checked={openBillNow} onChange={(event) => setOpenBillNow(event.target.checked)} /><span><strong>Open bill now</strong><small>Post payable entries and optionally settle part of the balance.</small></span></label>
       {openBillNow && <div className="form-grid settlement-fields"><Field label="Direct payment (INR)"><NumberInput min={0} value={fields.initial_payment} onChange={(next) => set("initial_payment", next)} placeholder="0.00" /></Field><Field label="Payment method"><select value={fields.payment_mode} onChange={(event) => set("payment_mode", event.target.value)}><option>BANK_TRANSFER</option><option>CASH</option><option>UPI</option><option>CHEQUE</option><option>CARD</option><option>OTHER</option></select></Field><Field label="Paid through account"><select value={fields.paid_through_account_id || String(bankAccount?.id ?? cashAccount?.id ?? "")} onChange={(event) => set("paid_through_account_id", event.target.value)}><option value="">Default bank account</option>{data.accounts.filter((account) => account.account_type === "ASSET").map((account) => <option key={account.id} value={account.id}>{value(account, "name")}</option>)}</select></Field><Field label="Vendor credit"><select value={fields.initial_credit_id} onChange={(event) => set("initial_credit_id", event.target.value)}><option value="">No vendor credit</option>{eligibleCredits.map((credit) => <option key={credit.id} value={credit.id}>{value(credit, "credit_note_number")} · {money(credit.credits_remaining)} available</option>)}</select></Field>{fields.initial_credit_id && <Field label="Credit to apply (INR)"><NumberInput min={0} max={numericValue(eligibleCredits.find((credit) => Number(credit.id) === Number(fields.initial_credit_id)), "credits_remaining")} value={fields.initial_credit_amount} onChange={(next) => set("initial_credit_amount", next)} placeholder="0.00" /></Field>}</div>}
@@ -1198,6 +1238,30 @@ function WorkspaceForm({ kind, data, shopId, busy, initialBill, initialMaster, i
     <div className="form-note"><Icon name="rotate" size={15} /> The API checks both the bill balance and remaining credit before applying.</div><FormFooter busy={busy} submit="Apply credit" />
   </form>;
 
+  if (kind === "advance") return <form className="form-body" onSubmit={(event) => submitForm(event, async () => {
+    if (!vendorId) throw new Error("Choose a vendor.");
+    await api(`${base}/vendor-credits`, json("POST", {
+      credit_type: "ADVANCE", vendor_id: Number(vendorId), amount: Number(fields.amount), payment_date: fields.received_date,
+      payment_mode: fields.payment_mode, paid_through_account_id: Number(fields.paid_through_account_id || bankAccount?.id || cashAccount?.id),
+      reference_number: optional(fields.reference_number), notes: optional(fields.notes),
+    }));
+  }, "Advanced payment recorded")}>
+    <div className="form-grid"><Field label="Vendor" required><VendorSelect value={vendorId} vendors={data.vendors} onChange={setVendorId} /></Field><Field label="Amount (INR)" required><NumberInput required min={0.01} value={fields.amount} onChange={(next) => set("amount", next)} /></Field><Field label="Payment date" required><input required type="date" value={fields.received_date} onChange={(event) => set("received_date", event.target.value)} /></Field><Field label="Payment method"><select value={fields.payment_mode} onChange={(event) => set("payment_mode", event.target.value)}><option>BANK_TRANSFER</option><option>CASH</option><option>UPI</option><option>CHEQUE</option><option>CARD</option><option>OTHER</option></select></Field><Field label="Paid through account" required><select required value={fields.paid_through_account_id || String(bankAccount?.id ?? cashAccount?.id ?? "")} onChange={(event) => set("paid_through_account_id", event.target.value)}><option value="">Choose account</option>{data.accounts.filter((account) => account.account_type === "ASSET" && account.system_key !== "VENDOR_ADVANCES").map((account) => <option key={account.id} value={account.id}>{value(account, "name")}</option>)}</select></Field><Field label="Reference number"><input value={fields.reference_number} onChange={(event) => set("reference_number", event.target.value)} /></Field><Field label="Notes" wide><textarea value={fields.notes} onChange={(event) => set("notes", event.target.value)} /></Field></div>
+    <div className="form-note">This records a payment immediately as a vendor credit, without a bill or purchase order.</div><FormFooter busy={busy} submit="Record advanced payment" />
+  </form>;
+
+  if (kind === "refund-advance") return <form className="form-body" onSubmit={(event) => submitForm(event, async () => {
+    if (!initialAdvance) throw new Error("Choose an advance.");
+    await api(`${base}/vendor-advances/${initialAdvance.id}/refunds`, json("POST", {
+      amount: Number(fields.amount), refund_date: fields.received_date,
+      received_account_id: Number(fields.paid_through_account_id || bankAccount?.id || cashAccount?.id),
+      reference_number: optional(fields.reference_number),
+    }));
+  }, "Advance refund recorded")}>
+    <div className="form-grid"><div className="balance-callout"><span>UNUSED ADVANCE</span><strong>{money(initialAdvance?.remaining)}</strong></div><Field label="Refund amount (INR)" required><NumberInput required min={0.01} max={Number(initialAdvance?.remaining ?? 0)} value={fields.amount} onChange={(next) => set("amount", next)} /></Field><Field label="Refund date" required><input required type="date" value={fields.received_date} onChange={(event) => set("received_date", event.target.value)} /></Field><Field label="Received into account" required><select required value={fields.paid_through_account_id || String(bankAccount?.id ?? cashAccount?.id ?? "")} onChange={(event) => set("paid_through_account_id", event.target.value)}><option value="">Choose account</option>{data.accounts.filter((account) => account.account_type === "ASSET" && account.system_key !== "VENDOR_ADVANCES").map((account) => <option key={account.id} value={account.id}>{value(account, "name")}</option>)}</select></Field><Field label="Reference number"><input value={fields.reference_number} onChange={(event) => set("reference_number", event.target.value)} /></Field></div>
+    <FormFooter busy={busy} submit="Record refund" />
+  </form>;
+
   if (kind === "credit") return <form className="form-body form-body-wide" onSubmit={(event) => submitForm(event, async () => {
     ensureLines();
     if (!vendorId || !addressId) throw new Error("Choose a vendor and add a shop delivery address first.");
@@ -1205,10 +1269,13 @@ function WorkspaceForm({ kind, data, shopId, busy, initialBill, initialMaster, i
       vendor_id: Number(vendorId), delivery_address_id: Number(addressId), order_number: optional(fields.order_number),
       credit_date: fields.credit_date, subject: optional(fields.subject), tax_level: fields.tax_level,
       transaction_tax_id: fields.tax_level === "TRANSACTION" ? optionalNumber(fields.transaction_tax_id) : null,
-      discount_amount: Number(fields.discount_amount || 0),
+      transaction_gst_percent: fields.tax_level === "TRANSACTION" ? Number(fields.transaction_gst_percent) : null,
+      discount_scope: fields.discount_scope,
+      discount_amount: preserveCreditDiscount ? Number(initialDocument?.row.discount_amount) : 0,
+      order_discount_percent: fields.discount_scope === "ORDER" && !preserveCreditDiscount ? Number(fields.order_discount || 0) : null,
       adjustment: Number(fields.adjustment || 0), notes: optional(fields.notes),
       custom_fields: initialDocument?.kind === "credit" ? initialDocument.row.custom_fields ?? {} : {},
-      lines: cleanLines().map(({ discount_percent: _discount, ...line }) => line), client_total: null,
+      lines: cleanLines(), client_total: null,
     };
     if (initialDocument?.kind === "credit") await api(`${base}/vendor-credits/${initialDocument.row.id}`, json("PUT", creditPayload));
     else {
@@ -1216,36 +1283,44 @@ function WorkspaceForm({ kind, data, shopId, busy, initialBill, initialMaster, i
       await api(`${base}/vendor-credits/${credit.id}/open`, { method: "POST" });
     }
   }, initialDocument?.kind === "credit" ? "Vendor credit draft updated" : "Vendor credit opened")}>
-    <div className="form-grid"><Field label="Vendor" required><VendorSelect value={vendorId} vendors={data.vendors} onChange={setVendorId} /></Field><Field label="Credit date" required><input type="date" required value={fields.credit_date} onChange={(event) => set("credit_date", event.target.value)} /></Field><Field label="Order number"><input value={fields.order_number} onChange={(event) => set("order_number", event.target.value)} /></Field><Field label="Subject"><input value={fields.subject} onChange={(event) => set("subject", event.target.value)} maxLength={250} /></Field><Field label="Tax calculation"><select value={fields.tax_level} onChange={(event) => set("tax_level", event.target.value)}><option value="TRANSACTION">Transaction level</option><option value="ITEM">Item level</option></select></Field><Field label="Discount (INR)"><NumberInput min={0} value={fields.discount_amount} onChange={(next) => set("discount_amount", next)} /></Field><Field label="Adjustment (+/-)"><NumberInput value={fields.adjustment} onChange={(next) => set("adjustment", next)} /></Field></div>
-    {fields.tax_level === "TRANSACTION" && <div className="form-grid"><Field label="Transaction GST"><TaxCodeSelect value={fields.transaction_tax_id} onChange={(val) => set("transaction_tax_id", val)} taxCodes={data.taxCodes} taxType="GST" /></Field></div>}
-    <LineEditor lines={lines} items={data.items} accounts={data.accounts} taxCodes={data.taxCodes} taxLevel={fields.tax_level} purchaseAccount={purchaseAccount} inventoryAccount={inventoryAccount} updateLine={updateLine} removeLine={removeLine} addLine={addLine} showDiscount={false} />
-    <TotalsPreview subtotal={lineTotal} adjustment={Number(fields.adjustment || 0)} discount={Number(fields.discount_amount || 0)} /><Field label="Internal notes"><textarea value={fields.notes} onChange={(event) => set("notes", event.target.value)} /></Field><FormFooter busy={busy} submit={initialDocument?.kind === "credit" ? "Save changes" : "Create and open credit"} />
+    <div className="form-grid"><Field label="Vendor" required><VendorSelect value={vendorId} vendors={data.vendors} onChange={setVendorId} /></Field><Field label="Deliver to" required><AddressSelect value={addressId} addresses={vendorAddresses} onChange={setAddressId} /></Field><Field label="Credit date" required><input type="date" required value={fields.credit_date} onChange={(event) => set("credit_date", event.target.value)} /></Field><Field label="Order number"><input value={fields.order_number} onChange={(event) => set("order_number", event.target.value)} /></Field><Field label="Subject"><input value={fields.subject} onChange={(event) => set("subject", event.target.value)} maxLength={250} /></Field></div>
+    <LineEditor lines={lines} items={data.items} accounts={data.accounts} taxCodes={data.taxCodes} taxLevel={fields.tax_level} purchaseAccount={purchaseAccount} inventoryAccount={inventoryAccount} updateLine={updateLine} removeLine={removeLine} addLine={addLine} editableGst showGstAmounts showDiscount={fields.discount_scope === "ITEM"} lineGstAmounts={lineGstAmounts} allocatedDiscounts={allocatedDiscounts} settings={<div className="form-grid line-settings">
+      <Field label="Tax calculation"><select value={fields.tax_level} onChange={(event) => set("tax_level", event.target.value)}><option value="ITEM">Item level</option><option value="TRANSACTION">Transaction level</option></select></Field>
+      <Field label="Discount scope"><select value={fields.discount_scope} onChange={(event) => set("discount_scope", event.target.value)}><option value="ORDER">Whole credit</option><option value="ITEM">Per line</option></select></Field>
+      {fields.discount_scope === "ORDER" && <Field label="Credit discount (%)"><NumberInput min={0} max={100} value={fields.order_discount} onChange={(next) => { setCreditDiscountEdited(true); set("order_discount", next); }} /></Field>}
+      {fields.tax_level === "TRANSACTION" && <Field label="Transaction GST (%)"><NumberInput required min={0} max={100} value={fields.transaction_gst_percent} onChange={(next) => set("transaction_gst_percent", next)} /></Field>}
+      <Field label="Adjustment (+/-)"><NumberInput value={fields.adjustment} onChange={(next) => set("adjustment", next)} /></Field>
+    </div>} />
+    {preserveCreditDiscount && <div className="form-note">The existing fixed discount of {money(orderDiscountAmount)} is preserved until you edit the percentage.</div>}
+    <TotalsPreview subtotal={lineTotal} adjustment={Number(fields.adjustment || 0)} discount={orderDiscountAmount} tax={totalGst} includeTax /><Field label="Internal notes"><textarea value={fields.notes} onChange={(event) => set("notes", event.target.value)} /></Field><FormFooter busy={busy} submit={initialDocument?.kind === "credit" ? "Save changes" : "Create and open credit"} />
   </form>;
 
   return <div />;
 }
 
-function LineEditor({ lines, items, accounts, taxCodes, taxLevel, purchaseAccount, inventoryAccount, updateLine, removeLine, addLine, showDiscount = true, editableGst = false, showGstAmounts = false, lineGstAmounts = [], canAddLine = true, settings }: {
+function LineEditor({ lines, items, accounts, taxCodes, taxLevel, purchaseAccount, inventoryAccount, updateLine, removeLine, addLine, showDiscount = true, editableGst = false, showGstAmounts = false, lineGstAmounts = [], allocatedDiscounts = [], canAddLine = true, settings }: {
   lines: DocumentLine[];
   items: Row[]; accounts: Row[]; taxCodes: Row[]; taxLevel: string; purchaseAccount?: Row; inventoryAccount?: Row; showDiscount?: boolean; editableGst?: boolean;
-  showGstAmounts?: boolean; lineGstAmounts?: number[]; canAddLine?: boolean;
+  showGstAmounts?: boolean; lineGstAmounts?: number[]; allocatedDiscounts?: number[]; canAddLine?: boolean;
   updateLine: (index: number, key: string, val: string) => void; removeLine: (index: number) => void; addLine: () => void; settings?: ReactNode;
 }) {
   return <div className="line-editor"><div className="line-heading"><div><strong>Line items</strong><small>Amounts are calculated by the server</small></div><button type="button" className="text-button" disabled={!canAddLine} onClick={addLine}><Icon name="plus" size={14} /> Add line</button></div>
     {settings}
     {lines.map((line, index) => {
       const item = items.find((row) => Number(row.id) === Number(line.item_id));
+      const gross = roundCurrency((Number(line.quantity) || 0) * (Number(line.rate) || 0));
       const amount = roundCurrency((Number(line.quantity) || 0) * (Number(line.rate) || 0) * (1 - (showDiscount ? Number(line.discount_percent) || 0 : 0) / 100));
+      const discount = roundCurrency(gross - amount + (allocatedDiscounts[index] ?? 0));
       const gstAmount = showGstAmounts ? lineGstAmounts[index] ?? 0 : 0;
       return <div className="line-entry" key={line.client_id}><div className="line-entry-main">
-        <Field label="Item"><select disabled={!canAddLine} value={line.item_id} onChange={(event) => { updateLine(index, "item_id", event.target.value); const selected = items.find((row) => Number(row.id) === Number(event.target.value)); updateLine(index, "rate", String(selected?.cost_price ?? "0")); updateLine(index, "account_id", String(selected?.purchase_account_id ?? purchaseAccount?.id ?? inventoryAccount?.id ?? "")); if (editableGst) updateLine(index, "gst_rate_percent", String(selected?.gst_rate_percent ?? "18")); }}><option value="">Choose item</option>{items.map((row) => <option key={row.id} value={row.id}>{value(row, "name")}{row.sku ? ` · ${row.sku}` : ""}</option>)}</select></Field>
+        <Field label="Item"><select disabled={!canAddLine} value={line.item_id} onChange={(event) => { updateLine(index, "item_id", event.target.value); const selected = items.find((row) => Number(row.id) === Number(event.target.value)); updateLine(index, "rate", String(selected?.cost_price ?? "0")); updateLine(index, "account_id", String(selected?.purchase_account_id ?? purchaseAccount?.id ?? inventoryAccount?.id ?? "")); if (editableGst) { updateLine(index, "gst_rate_percent", String(selected?.gst_rate_percent ?? "18")); updateLine(index, "tax_code_id", ""); } }}><option value="">Choose item</option>{items.map((row) => <option key={row.id} value={row.id}>{value(row, "name")}{row.sku ? ` · ${row.sku}` : ""}</option>)}</select></Field>
         <Field label="Account"><select value={line.account_id || String(item?.purchase_account_id ?? purchaseAccount?.id ?? inventoryAccount?.id ?? "")} onChange={(event) => updateLine(index, "account_id", event.target.value)}><option value="">Choose account</option>{accounts.map((account) => <option key={account.id} value={account.id}>{value(account, "name")}</option>)}</select></Field>
         <Field label="Qty"><NumberInput min={0.0001} value={line.quantity} onChange={(next) => updateLine(index, "quantity", next)} /></Field>
         <Field label="Rate (INR)"><NumberInput min={0} value={line.rate} onChange={(next) => updateLine(index, "rate", next)} /></Field>
         {showDiscount && <Field label="Discount %"><NumberInput min={0} max={100} value={line.discount_percent} onChange={(next) => updateLine(index, "discount_percent", next)} /></Field>}
         {taxLevel === "ITEM" && editableGst && <Field label="GST (%)" required><NumberInput required min={0} max={100} value={line.gst_rate_percent} onChange={(next) => updateLine(index, "gst_rate_percent", next)} /></Field>}
         {taxLevel === "ITEM" && !editableGst && <Field label="GST"><TaxCodeSelect value={line.tax_code_id} onChange={(val) => updateLine(index, "tax_code_id", val)} taxCodes={taxCodes} taxType="GST" defaultLabel={item ? `Item GST (${value(item, "gst_rate_percent", "18")}%)` : "Item GST"} /></Field>}
-        <Field label={showGstAmounts ? "Line total (incl. GST)" : "Line total (before GST)"}><output className="line-total">{money(amount + gstAmount)}{showGstAmounts && <small>Rate {money(amount)} + GST {money(gstAmount)}</small>}</output></Field>
+        <Field label={showGstAmounts ? "Line total (incl. GST)" : "Line total (before GST)"}><output className="line-total">{money(showGstAmounts ? roundCurrency(gross - discount + gstAmount) : amount)}{showGstAmounts && <small>Rate {money(gross)} - Discount {money(discount)} <br/>+ GST {money(gstAmount)}</small>}</output></Field>
       </div><button type="button" className="remove-line" aria-label="Remove line" onClick={() => removeLine(index)}><Icon name="close" size={16} /></button></div>;
     })}
   </div>;
@@ -1369,7 +1444,7 @@ function formRecordLabel(kind: FormKind) {
   if (kind.startsWith("master-")) return masterLabel(kind.slice("master-".length)).toLowerCase();
   const labels: Partial<Record<FormKind, string>> = {
     vendor: "vendor", address: "delivery address", item: "item", order: "purchase order",
-    receive: "purchase receipt", bill: "vendor bill", payment: "payment", credit: "vendor credit",
+    receive: "purchase receipt", bill: "vendor bill", payment: "payment", credit: "vendor credit", advance: "vendor advance",
   };
   return labels[kind] ?? "record";
 }
@@ -1377,8 +1452,9 @@ function formRecordLabel(kind: FormKind) {
 function modalTitle(kind: Exclude<ModalKind, null>) {
   const titles: Record<Exclude<ModalKind, null>, string> = {
     shop: "Create your shop", item: "Add a goods item", vendor: "Add a vendor",
-    order: "New purchase order", receive: "Receive stock", bill: "Create a vendor bill",
+    order: "New purchase order", receive: "Record delivery", bill: "Create a vendor bill",
     payment: "Record a payment", "apply-credit": "Apply vendor credit",
+    advance: "Record advanced payment", "refund-advance": "Record advanced payment refund",
     credit: "Create vendor credit", address: "Add delivery address",
     "master-category": "Add category", "master-brand": "Add brand",
     "master-manufacturer": "Add manufacturer", "master-unit": "Add unit",
@@ -1391,8 +1467,9 @@ function modalSubtitle(kind: Exclude<ModalKind, null>) {
   const subtitles: Record<Exclude<ModalKind, null>, string> = {
     shop: "Set up a shop to begin your inventory workflow.", item: "Add the goods you purchase and track in stock.",
     vendor: "Keep supplier details ready for your next order.", order: "Start a draft. You can send it when it's ready.",
-    receive: "Log the quantities that arrived in this delivery.", bill: "Create a draft invoice from a purchase order.",
+    receive: "Log the quantities that arrived in this delivery.", bill: "Create an invoice with or without a purchase order.",
     payment: "Apply a payment to a vendor bill.", "apply-credit": "Reduce a bill balance using an available credit.",
+    advance: "Record a vendor payment before receiving a bill.", "refund-advance": "Record money returned by the vendor.",
     credit: "Create and open a credit for this vendor.", address: "Save a reusable shop delivery location.",
     "master-category": "Organize goods with shop-specific categories.", "master-brand": "Add a brand to your shop's item directory.",
     "master-manufacturer": "Add a manufacturer to your item directory.", "master-unit": "Create a reusable item unit.",

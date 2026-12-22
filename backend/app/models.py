@@ -113,6 +113,11 @@ class VendorCreditStatus(StrEnum):
     VOID = "VOID"
 
 
+class VendorCreditType(StrEnum):
+    CREDIT = "CREDIT"
+    ADVANCE = "ADVANCE"
+
+
 class TaxType(StrEnum):
     GST = "GST"
 
@@ -669,7 +674,7 @@ class Bill(ShopScoped, Base):
         ),
     )
     vendor_id: Mapped[int] = mapped_column(Integer, nullable=False)
-    purchase_order_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    purchase_order_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     delivery_address_id: Mapped[int] = mapped_column(Integer, nullable=False)
     delivery_address_snapshot: Mapped[dict | None] = mapped_column(JSON)
     shop_snapshot: Mapped[dict | None] = mapped_column(JSON)
@@ -683,6 +688,7 @@ class Bill(ShopScoped, Base):
     subject: Mapped[str | None] = mapped_column(String(250))
     tax_level: Mapped[TaxLevel] = mapped_column(enum_column(TaxLevel, "bill_tax_level"))
     transaction_tax_id: Mapped[int | None] = mapped_column(Integer)
+    transaction_gst_percent: Mapped[Decimal | None] = mapped_column(Numeric(7, 2))
     notes: Mapped[str | None] = mapped_column(Text)
     pdf_template_id: Mapped[str | None] = mapped_column(String(100))
     custom_fields: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
@@ -691,6 +697,7 @@ class Bill(ShopScoped, Base):
     discount_scope: Mapped[DiscountScope] = mapped_column(
         enum_column(DiscountScope, "bill_discount_scope"), nullable=False, default=DiscountScope.NONE
     )
+    order_discount_percent: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
     adjustment: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
     tax_amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
     total: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
@@ -722,6 +729,7 @@ class BillItem(ShopScoped, Base):
     rate: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
     discount_percent: Mapped[Decimal] = mapped_column(Numeric(7, 4), nullable=False, default=0)
     tax_code_id: Mapped[int | None] = mapped_column(Integer)
+    gst_rate_percent: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
     line_amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
     tax_amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
 
@@ -741,19 +749,29 @@ class VendorCredit(ShopScoped, Base):
         ),
     )
     vendor_id: Mapped[int] = mapped_column(Integer, nullable=False)
-    delivery_address_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    delivery_address_id: Mapped[int | None] = mapped_column(Integer)
     delivery_address_snapshot: Mapped[dict | None] = mapped_column(JSON)
     shop_snapshot: Mapped[dict | None] = mapped_column(JSON)
     credit_note_number: Mapped[str] = mapped_column(String(40), nullable=False)
+    credit_type: Mapped[VendorCreditType] = mapped_column(
+        enum_column(VendorCreditType, "vendor_credit_type"), nullable=False,
+        default=VendorCreditType.CREDIT, server_default=text("'CREDIT'"),
+    )
     order_number: Mapped[str | None] = mapped_column(String(80))
     credit_date: Mapped[date] = mapped_column(Date, nullable=False)
     subject: Mapped[str | None] = mapped_column(String(250))
     tax_level: Mapped[TaxLevel] = mapped_column(enum_column(TaxLevel, "credit_tax_level"))
     transaction_tax_id: Mapped[int | None] = mapped_column(Integer)
+    transaction_gst_percent: Mapped[Decimal | None] = mapped_column(Numeric(7, 2))
     notes: Mapped[str | None] = mapped_column(Text)
     custom_fields: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     sub_total: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
     discount_amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
+    discount_scope: Mapped[DiscountScope] = mapped_column(
+        enum_column(DiscountScope, "credit_discount_scope"), nullable=False,
+        default=DiscountScope.NONE, server_default=text("'NONE'"),
+    )
+    order_discount_percent: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
     adjustment: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
     tax_amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
     total: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
@@ -776,13 +794,16 @@ class VendorCreditItem(ShopScoped, Base):
         ForeignKeyConstraint(["shop_id", "account_id"], ["accounts.shop_id", "accounts.id"]),
         ForeignKeyConstraint(["shop_id", "tax_code_id"], ["tax_codes.shop_id", "tax_codes.id"]),
         CheckConstraint("quantity > 0 AND rate >= 0", name="ck_vendor_credit_item_qty_rate"),
+        CheckConstraint("discount_percent >= 0 AND discount_percent <= 100", name="ck_vendor_credit_item_discount"),
     )
     vendor_credit_id: Mapped[int] = mapped_column(Integer, nullable=False)
     item_id: Mapped[int | None] = mapped_column(Integer)
     account_id: Mapped[int] = mapped_column(Integer, nullable=False)
     quantity: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
     rate: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
+    discount_percent: Mapped[Decimal] = mapped_column(Numeric(7, 4), nullable=False, default=0, server_default=text("0"))
     tax_code_id: Mapped[int | None] = mapped_column(Integer)
+    gst_rate_percent: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
     line_amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
     tax_amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
 
@@ -840,6 +861,65 @@ class BillCreditAllocation(Base):
     vendor_id: Mapped[int] = mapped_column(Integer, nullable=False)
     amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
     reversed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class VendorAdvance(ShopScoped, Base):
+    __tablename__ = "vendor_advances"
+    __table_args__ = (
+        UniqueConstraint("shop_id", "id"),
+        UniqueConstraint("shop_id", "id", "vendor_id"),
+        UniqueConstraint("shop_id", "advance_number"),
+        UniqueConstraint("shop_id", "credit_id"),
+        ForeignKeyConstraint(["shop_id", "vendor_id"], ["vendors.shop_id", "vendors.id"]),
+        ForeignKeyConstraint(["shop_id", "credit_id", "vendor_id"], ["vendor_credits.shop_id", "vendor_credits.id", "vendor_credits.vendor_id"]),
+        ForeignKeyConstraint(["shop_id", "paid_through_account_id"], ["accounts.shop_id", "accounts.id"]),
+        CheckConstraint("amount > 0", name="ck_vendor_advance_amount"),
+    )
+    vendor_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    credit_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    advance_number: Mapped[str] = mapped_column(String(40), nullable=False)
+    amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
+    payment_date: Mapped[date] = mapped_column(Date, nullable=False)
+    payment_mode: Mapped[str] = mapped_column(String(32), nullable=False)
+    paid_through_account_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    reference_number: Mapped[str | None] = mapped_column(String(100))
+    notes: Mapped[str | None] = mapped_column(Text)
+    voided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class BillAdvanceAllocation(Base):
+    __tablename__ = "bill_advance_allocations"
+    __table_args__ = (
+        UniqueConstraint("shop_id", "id"),
+        ForeignKeyConstraint(["shop_id", "bill_id", "vendor_id"], ["bills.shop_id", "bills.id", "bills.vendor_id"]),
+        ForeignKeyConstraint(["shop_id", "advance_id", "vendor_id"], ["vendor_advances.shop_id", "vendor_advances.id", "vendor_advances.vendor_id"]),
+        CheckConstraint("amount > 0", name="ck_advance_allocation_positive"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    shop_id: Mapped[int] = mapped_column(ForeignKey("shop_details.id"), nullable=False)
+    bill_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    advance_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    vendor_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
+    reversed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class VendorAdvanceRefund(Base):
+    __tablename__ = "vendor_advance_refunds"
+    __table_args__ = (
+        ForeignKeyConstraint(["shop_id", "advance_id"], ["vendor_advances.shop_id", "vendor_advances.id"]),
+        ForeignKeyConstraint(["shop_id", "received_account_id"], ["accounts.shop_id", "accounts.id"]),
+        CheckConstraint("amount > 0", name="ck_advance_refund_positive"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    shop_id: Mapped[int] = mapped_column(ForeignKey("shop_details.id"), nullable=False)
+    advance_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    received_account_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
+    refund_date: Mapped[date] = mapped_column(Date, nullable=False)
+    reference_number: Mapped[str | None] = mapped_column(String(100))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 

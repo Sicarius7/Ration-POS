@@ -169,7 +169,7 @@ def test_concurrent_receives_cannot_over_receive_one_po():
             )
             assert po.status == PurchaseOrderStatus.PARTIALLY_RECEIVED
             assert line.received_qty == Decimal("6.0000")
-            assert balance.on_hand == Decimal("6.0000")
+            assert balance is None
     finally:
         engine.dispose()
         with admin_engine.begin() as connection:

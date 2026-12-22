@@ -228,11 +228,12 @@ class BillLineInput(APIModel):
     rate: Decimal = Rate
     discount_percent: Decimal = Field(default=Decimal(0), ge=0, le=100, max_digits=7, decimal_places=2)
     tax_code_id: int | None = None
+    gst_rate_percent: Decimal | None = Field(default=None, ge=0, le=100, max_digits=5, decimal_places=2)
 
 
 class BillInput(APIModel):
     vendor_id: int
-    purchase_order_id: int
+    purchase_order_id: int | None = None
     delivery_address_id: int
     order_number: str | None = Field(default=None, max_length=80)
     bill_date: date
@@ -241,6 +242,7 @@ class BillInput(APIModel):
     subject: str | None = Field(default=None, max_length=250)
     tax_level: TaxLevel
     transaction_tax_id: int | None = None
+    transaction_gst_percent: Decimal | None = Field(default=None, ge=0, le=100, max_digits=5, decimal_places=2)
     discount_scope: DiscountScope = DiscountScope.NONE
     order_discount: Decimal = Field(default=Decimal("0.00"), ge=0, max_digits=18, decimal_places=2)
     order_discount_percent: Decimal | None = Field(default=None, ge=0, le=100, max_digits=5, decimal_places=2)
@@ -261,6 +263,8 @@ class BillInput(APIModel):
             raise ValueError("Line discounts are allowed only for ITEM discount scope")
         if self.discount_scope != DiscountScope.ORDER and self.order_discount_percent not in (None, Decimal(0)):
             raise ValueError("Order discount percentage requires ORDER discount scope")
+        if self.tax_level != TaxLevel.TRANSACTION and self.transaction_gst_percent is not None:
+            raise ValueError("Transaction GST percentage requires TRANSACTION tax level")
         return self
 
 
@@ -269,10 +273,13 @@ class VendorCreditLineInput(APIModel):
     account_id: int
     quantity: Decimal = PositiveQuantity
     rate: Decimal = Rate
+    discount_percent: Decimal = Field(default=Decimal(0), ge=0, le=100, max_digits=7, decimal_places=2)
     tax_code_id: int | None = None
+    gst_rate_percent: Decimal | None = Field(default=None, ge=0, le=100, max_digits=5, decimal_places=2)
 
 
 class VendorCreditInput(APIModel):
+    credit_type: Literal["CREDIT"] = "CREDIT"
     vendor_id: int
     delivery_address_id: int
     order_number: str | None = Field(default=None, max_length=80)
@@ -280,12 +287,28 @@ class VendorCreditInput(APIModel):
     subject: str | None = Field(default=None, max_length=250)
     tax_level: TaxLevel
     transaction_tax_id: int | None = None
+    transaction_gst_percent: Decimal | None = Field(default=None, ge=0, le=100, max_digits=5, decimal_places=2)
+    discount_scope: DiscountScope | None = None
     discount_amount: Decimal = Field(default=Decimal("0.00"), ge=0, max_digits=18, decimal_places=2)
+    order_discount_percent: Decimal | None = Field(default=None, ge=0, le=100, max_digits=5, decimal_places=2)
     adjustment: Decimal = Field(default=Decimal("0.00"), max_digits=18, decimal_places=2)
     notes: str | None = None
     custom_fields: dict[str, Any] = Field(default_factory=dict)
     lines: list[VendorCreditLineInput] = Field(min_length=1)
     client_total: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=2)
+
+    @model_validator(mode="after")
+    def validate_credit(self) -> VendorCreditInput:
+        scope = self.discount_scope or (DiscountScope.ORDER if self.discount_amount else DiscountScope.NONE)
+        if scope != DiscountScope.ITEM and any(line.discount_percent != 0 for line in self.lines):
+            raise ValueError("Line discounts are allowed only for ITEM discount scope")
+        if scope != DiscountScope.ORDER and (self.discount_amount != 0 or self.order_discount_percent not in (None, Decimal(0))):
+            raise ValueError("Credit discount requires ORDER discount scope")
+        if self.discount_amount and self.order_discount_percent is not None:
+            raise ValueError("Provide either discount_amount or order_discount_percent")
+        if self.tax_level != TaxLevel.TRANSACTION and self.transaction_gst_percent is not None:
+            raise ValueError("Transaction GST percentage requires TRANSACTION tax level")
+        return self
 
 
 class PaymentInput(APIModel):
@@ -305,6 +328,29 @@ class CreditAllocationInput(APIModel):
     amount: Decimal = Field(gt=0, max_digits=18, decimal_places=2)
 
 
+class VendorAdvanceInput(APIModel):
+    credit_type: Literal["ADVANCE"] = "ADVANCE"
+    vendor_id: int
+    amount: Decimal = Field(gt=0, max_digits=18, decimal_places=2)
+    payment_date: date
+    payment_mode: str = Field(min_length=1, max_length=32)
+    paid_through_account_id: int
+    reference_number: str | None = Field(default=None, max_length=100)
+    notes: str | None = None
+
+
+class AdvanceAllocationInput(APIModel):
+    advance_id: int
+    amount: Decimal = Field(gt=0, max_digits=18, decimal_places=2)
+
+
+class AdvanceRefundInput(APIModel):
+    amount: Decimal = Field(gt=0, max_digits=18, decimal_places=2)
+    refund_date: date
+    received_account_id: int
+    reference_number: str | None = Field(default=None, max_length=100)
+
+
 class BillSettlementInput(APIModel):
     payments: list[PaymentInput] = Field(default_factory=list)
     credit_allocations: list[CreditAllocationInput] = Field(default_factory=list)
@@ -313,3 +359,4 @@ class BillSettlementInput(APIModel):
 class BillUpdateSettlementInput(APIModel):
     payment: PaymentInput | None = None
     credit_allocation: CreditAllocationInput | None = None
+    advance_allocation: AdvanceAllocationInput | None = None
