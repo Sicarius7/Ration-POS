@@ -2,8 +2,10 @@ import { useCallback, useEffect, useId, useMemo, useState, type FormEvent, type 
 import { api, dateLabel, json, money, shopPath, text, type Row } from "./api";
 import POSPage from "./POSPage";
 
-type Screen = "overview" | "pos" | "items" | "inventory" | "stock-add" | "stock-writeoffs" | "orders" | "receives" | "bills" | "payments" | "credits" | "directory" | "master-data";
-type StockActionType = "MANUAL_RECEIPT" | "WRITE_OFF";
+type Screen = "overview" | "pos" | "items" | "inventory" | "stock-add" | "stock-adjustment" | "orders" | "receives" | "bills" | "payments" | "credits" | "directory" | "master-data";
+type StockActionType = "MANUAL_RECEIPT" | "STOCK_ADJUSTMENT";
+type StockAdjustmentDirection = "INCREASE" | "DECREASE";
+type StockAdjustmentReason = "EXPIRED" | "SPOILED" | "DAMAGED" | "STOLEN" | "PHYSICAL_COUNT" | "ENTRY_CORRECTION" | "OTHER";
 type ModalKind = "shop" | "item" | "vendor" | "order" | "receive" | "bill" | "payment" | "apply-credit" | "credit" | "advance" | "refund-advance" | "address" | "master-category" | "master-brand" | "master-manufacturer" | "master-unit" | "master-account" | "master-tax" | "master-shipment-preference" | null;
 type MasterCollection = "vendors" | "manufacturers" | "brands" | "categories" | "units" | "accounts" | "taxCodes" | "shipmentPreferences";
 type MasterRecords = Record<MasterCollection, Row[]>;
@@ -49,7 +51,7 @@ const navigation: { id: Screen; label: string; icon: string; group: string }[] =
   { id: "items", label: "Items", icon: "box", group: "Workspace" },
   { id: "inventory", label: "Overview", icon: "grid", group: "Stock Management" },
   { id: "stock-add", label: "Add stock", icon: "plus", group: "Stock Management" },
-  { id: "stock-writeoffs", label: "Write-offs", icon: "close", group: "Stock Management" },
+  { id: "stock-adjustment", label: "Stock Adjustment", icon: "close", group: "Stock Management" },
   // { id: "orders", label: "Purchase orders", icon: "cart", group: "Purchasing" },
   // { id: "receives", label: "Receiving", icon: "receive", group: "Purchasing" },
   { id: "bills", label: "Bills", icon: "receipt", group: "Payables" },
@@ -60,7 +62,7 @@ const navigation: { id: Screen; label: string; icon: string; group: string }[] =
 ];
 
 const stockActionByScreen: Partial<Record<Screen, StockActionType>> = {
-  "stock-writeoffs": "WRITE_OFF",
+  "stock-adjustment": "STOCK_ADJUSTMENT",
 };
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -312,7 +314,7 @@ function App() {
     items: { label: "Add item", kind: "item" },
     inventory: null,
     "stock-add": null,
-    "stock-writeoffs": null,
+    "stock-adjustment": null,
     orders: { label: "Create order", kind: "order" },
     receives: { label: "Receive goods", kind: "receive" },
     bills: { label: "Create bill", kind: "bill" },
@@ -546,7 +548,7 @@ function App() {
 
 function subtitleFor(screen: Screen) {
   const descriptions: Record<Screen, string> = {
-    overview: "", pos: "Scan products, take payment, and keep the checkout moving.", items: "Your goods catalog, organized and ready for every purchase.", inventory: "Stock on hand and moving weighted-average valuation.", "stock-add": "Add stock manually or receive catalog items from vendor bills.", "stock-writeoffs": "Write off damaged or expired stock to Inventory Loss / Damaged Goods.", orders: "Create orders, track delivery, and keep your vendor commitments clear.",
+    overview: "", pos: "Scan products, take payment, and keep the checkout moving.", items: "Your goods catalog, organized and ready for every purchase.", inventory: "Stock on hand and moving weighted-average valuation.", "stock-add": "Add stock manually or receive catalog items from vendor bills.", "stock-adjustment": "Increase or decrease stock and record why the quantity changed.", orders: "Create orders, track delivery, and keep your vendor commitments clear.",
     receives: "Record partial deliveries without changing stock.", bills: "Track vendor invoices, balances, and what needs attention.", payments: "Track outgoing payments and bill settlement adjustments together.", credits: "Credit notes and advanced payments available to settle bills.", directory: "The people and places behind your purchasing workflow.", "master-data": "Manage the shared records used across your shop.",
   };
   return descriptions[screen];
@@ -555,7 +557,7 @@ function subtitleFor(screen: Screen) {
 function stockActionLabel(actionType: string) {
   const labels: Record<string, string> = {
     MANUAL_RECEIPT: "Manual addition",
-    WRITE_OFF: "Write-off",
+    STOCK_ADJUSTMENT: "Stock adjustment",
   };
   return labels[actionType] ?? actionType.replaceAll("_", " ");
 }
@@ -563,21 +565,21 @@ function stockActionLabel(actionType: string) {
 function stockActionTitle(actionType: StockActionType) {
   return ({
     MANUAL_RECEIPT: "Add stock",
-    WRITE_OFF: "Write off stock",
+    STOCK_ADJUSTMENT: "Stock Adjustment",
   })[actionType];
 }
 
 function stockActionSubtitle(actionType: StockActionType) {
   return ({
     MANUAL_RECEIPT: "Add items with a unit cost. The item’s purchase account is used automatically, and its value updates the moving weighted average.",
-    WRITE_OFF: "Remove damaged or expired stock at its current average cost and charge Inventory Loss / Damaged Goods.",
+    STOCK_ADJUSTMENT: "Adjust stock up or down at its moving weighted-average cost. Decreases post to Inventory Loss / Damaged Goods; increases post to Inventory Adjustment Gain.",
   })[actionType];
 }
 
 function stockActionSubmitLabel(actionType: StockActionType) {
   return ({
     MANUAL_RECEIPT: "Add stock",
-    WRITE_OFF: "Write off stock",
+    STOCK_ADJUSTMENT: "Record adjustment",
   })[actionType];
 }
 
@@ -798,11 +800,11 @@ function StockActionPage({ actionType, actions, inventory, search, onVoid }: {
     if (action.action_type !== actionType) return false;
     const lines = Array.isArray(action.lines) ? action.lines as Row[] : [];
     const lineText = lines.map((line) => itemName(inventory, line.item_id)).join(" ");
-    return `${action.action_number ?? ""} ${action.reason ?? ""} ${lineText}`
+    return `${action.action_number ?? ""} ${action.reason ?? ""} ${action.adjustment_direction ?? ""} ${action.reason_code ?? ""} ${lineText}`
       .toLowerCase().includes(search.toLowerCase());
   });
   return <>
-    <div className="summary-strip"><span><strong>{rows.length}</strong> {stockActionLabel(actionType).toLowerCase()} actions</span><span className="strip-note">Reason is optional; stock quantities and accounting are still recorded.</span></div>
+    <div className="summary-strip"><span><strong>{rows.length}</strong> {stockActionLabel(actionType).toLowerCase()} actions</span><span className="strip-note">Every stock adjustment records a direction and reason.</span></div>
     <section className="panel table-panel">
       <PanelTitle title={`${stockActionLabel(actionType)} history`} detail={stockActionSubtitle(actionType)} count={rows.length} />
       <Table columns={["Action", "Date", "Details", "Value", "Status", ""]} empty={rows.length === 0 ? `No ${stockActionLabel(actionType).toLowerCase()} actions match this search.` : undefined}>
@@ -811,10 +813,14 @@ function StockActionPage({ actionType, actions, inventory, search, onVoid }: {
           const detail = lines.map((line) => `${quantityLabel(line.quantity)} × ${itemName(inventory, line.item_id)}`).join(", ");
           const amount = lines.reduce((sum, line) => sum + Number(line.value_amount ?? 0), 0);
           const voided = Boolean(action.voided_at);
+          const reasonLabel = stockAdjustmentReasonLabel(value(action, "reason_code"));
+          const actionReason = action.action_type === "STOCK_ADJUSTMENT"
+            ? `${value(action, "adjustment_direction")} · ${reasonLabel}${action.reason ? `: ${action.reason}` : ""}`
+            : value(action, "reason", "No reason provided");
           return <tr key={action.id}>
             <td><strong>{value(action, "action_number")}</strong><small className="stock-history-kind">{stockActionLabel(value(action, "action_type"))}</small></td>
             <td>{dateLabel(action.action_date)}</td>
-            <td><strong>{value(action, "reason", "No reason provided")}</strong><small className="stock-history-kind">{detail || "—"}</small></td>
+            <td><strong>{actionReason}</strong><small className="stock-history-kind">{detail || "—"}</small></td>
             <td className="amount-cell">{amount ? money(amount) : "—"}</td>
             <td><Status status={voided ? "VOID" : "POSTED"} /></td>
             <td>{!voided && <button className="text-button danger-text-button" onClick={() => onVoid(Number(action.id))}>Void</button>}</td>
@@ -881,6 +887,18 @@ function InventoryOpeningForm({ inventory, busy, onSubmit }: { inventory: Row[];
 
 type StockActionLineForm = { item_id: string; quantity: string; unit_cost: string };
 
+function stockAdjustmentReasonLabel(reason: string) {
+  return ({
+    EXPIRED: "Expired",
+    SPOILED: "Spoiled",
+    DAMAGED: "Damaged",
+    STOLEN: "Stolen",
+    PHYSICAL_COUNT: "Physical count correction",
+    ENTRY_CORRECTION: "Previous entry correction",
+    OTHER: "Other",
+  } as Record<string, string>)[reason] ?? reason.replaceAll("_", " ");
+}
+
 function InventoryActionForm({ actionType, data, shopId, busy, onSubmit, onCreateItem, onRefresh }: {
   actionType: StockActionType;
   data: DataSet;
@@ -892,10 +910,14 @@ function InventoryActionForm({ actionType, data, shopId, busy, onSubmit, onCreat
     action_type: StockActionType;
     action_date: string;
     reason?: string;
+    adjustment_direction?: StockAdjustmentDirection;
+    reason_code?: StockAdjustmentReason;
     lines: { item_id: number; quantity: number; unit_cost?: number }[];
   }) => void;
 }) {
   const [actionDate, setActionDate] = useState(today());
+  const [direction, setDirection] = useState<StockAdjustmentDirection>("DECREASE");
+  const [reasonCode, setReasonCode] = useState<StockAdjustmentReason>("EXPIRED");
   const [reason, setReason] = useState("");
   const [creatingItem, setCreatingItem] = useState(false);
   const [lines, setLines] = useState<StockActionLineForm[]>([{
@@ -903,6 +925,7 @@ function InventoryActionForm({ actionType, data, shopId, busy, onSubmit, onCreat
   }]);
   const [formError, setFormError] = useState("");
   const manual = actionType === "MANUAL_RECEIPT";
+  const increasing = !manual && direction === "INCREASE";
   const inventory = data.inventory;
   const updateLine = (index: number, patch: Partial<StockActionLineForm>) => {
     setFormError("");
@@ -958,9 +981,17 @@ function InventoryActionForm({ actionType, data, shopId, busy, onSubmit, onCreat
       setFormError("Each item can be listed only once per stock action.");
       return;
     }
+    if (!manual && reasonCode === "OTHER" && !reason.trim()) {
+      setFormError("Enter details for the Other adjustment reason.");
+      return;
+    }
     for (const line of cleanLines) {
       if (manual && (!line.unit_cost || !Number.isFinite(Number(line.unit_cost)) || Number(line.unit_cost) < 0)) {
         setFormError("Enter a valid unit cost for every added item.");
+        return;
+      }
+      if (increasing && line.unit_cost && (!Number.isFinite(Number(line.unit_cost)) || Number(line.unit_cost) < 0)) {
+        setFormError("Enter a valid unit cost or leave it blank to use the current item cost.");
         return;
       }
     }
@@ -969,10 +1000,14 @@ function InventoryActionForm({ actionType, data, shopId, busy, onSubmit, onCreat
       action_type: actionType,
       action_date: actionDate,
       ...(reason.trim() ? { reason: reason.trim() } : {}),
+      ...(!manual ? {
+        adjustment_direction: direction,
+        reason_code: reasonCode,
+      } : {}),
       lines: cleanLines.map((line) => ({
         item_id: Number(line.item_id),
         quantity: Number(line.quantity),
-        ...(manual ? {
+        ...(manual || (increasing && line.unit_cost !== "") ? {
           unit_cost: Number(line.unit_cost),
         } : {}),
       })),
@@ -983,14 +1018,20 @@ function InventoryActionForm({ actionType, data, shopId, busy, onSubmit, onCreat
     <p className="form-note">{stockActionSubtitle(actionType)}</p>
     <div className="form-grid">
       <Field label="Action date" required><input required type="date" value={actionDate} onChange={(event) => setActionDate(event.target.value)} /></Field>
-      <Field label="Reason (optional)" wide><input maxLength={250} value={reason} onChange={(event) => setReason(event.target.value)} placeholder="Add context for this stock action" /></Field>
+      {!manual && <>
+        <Field label="Adjustment" required><select required value={direction} onChange={(event) => setDirection(event.target.value as StockAdjustmentDirection)}><option value="DECREASE">Decrease stock</option><option value="INCREASE">Increase stock</option></select></Field>
+        <Field label="Reason" required><select required value={reasonCode} onChange={(event) => setReasonCode(event.target.value as StockAdjustmentReason)}><option value="EXPIRED">Expired</option><option value="SPOILED">Spoiled</option><option value="DAMAGED">Damaged</option><option value="STOLEN">Stolen</option><option value="PHYSICAL_COUNT">Physical count correction</option><option value="ENTRY_CORRECTION">Previous entry correction</option><option value="OTHER">Other</option></select></Field>
+        {reasonCode === "OTHER" && <Field label="Details" required wide><input required maxLength={250} value={reason} onChange={(event) => setReason(event.target.value)} placeholder="Describe the adjustment reason" /></Field>}
+      </>}
+      {manual && <Field label="Reason (optional)" wide><input maxLength={250} value={reason} onChange={(event) => setReason(event.target.value)} placeholder="Add context for this stock action" /></Field>}
     </div>
     {manual && <div className="stock-create-item-row"><span>Item not listed?</span><button className="text-button" type="button" onClick={() => setCreatingItem(true)}><Icon name="plus" size={14} /> Create new item</button></div>}
     <div className="stock-action-line-list">
       {lines.map((line, index) => <div className="stock-action-line" key={index}>
         <Field label="Item" required><select required value={line.item_id} onChange={(event) => selectItem(index, event.target.value)}><option value="">Choose item</option>{inventory.map((item) => <option key={item.item_id} value={item.item_id}>{value(item, "name")} · available {quantityLabel(item.available)}</option>)}</select></Field>
-        <Field label={manual ? "Quantity to add" : "Quantity"} required><input required type="number" min="0.0001" step="0.0001" value={line.quantity} onChange={(event) => updateLine(index, { quantity: event.target.value })} /></Field>
+        <Field label={manual ? "Quantity to add" : increasing ? "Quantity to increase" : "Quantity to decrease"} required><input required type="number" min="0.0001" step="0.0001" value={line.quantity} onChange={(event) => updateLine(index, { quantity: event.target.value })} /></Field>
         {manual && <Field label="Unit cost" required><input required type="number" min="0" step="0.0001" value={line.unit_cost} onChange={(event) => updateLine(index, { unit_cost: event.target.value })} /></Field>}
+        {increasing && Number(inventory.find((item) => Number(item.item_id) === Number(line.item_id))?.on_hand ?? 0) <= 0 && <Field label="Unit cost (optional)"><input type="number" min="0" step="0.0001" value={line.unit_cost} onChange={(event) => updateLine(index, { unit_cost: event.target.value })} placeholder="Use item cost if blank" /></Field>}
         {lines.length > 1 && <button className="icon-btn stock-line-remove" type="button" aria-label="Remove item line" onClick={() => setLines((previous) => previous.filter((_, lineIndex) => lineIndex !== index))}><Icon name="close" size={16} /></button>}
       </div>)}
     </div>

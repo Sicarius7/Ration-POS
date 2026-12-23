@@ -365,7 +365,7 @@ def test_bill_inventory_receipt_tracks_partial_receipts_and_reverses_on_bill_voi
     assert Decimal(stock_after_void["stock_value"]) == Decimal("60.00")
 
 
-def test_stock_actions_cover_manual_add_write_off_and_reversal(client):
+def test_stock_actions_cover_manual_add_stock_decrease_and_reversal(client):
     context = _create_shop_vendor_item(client)
     base = f"/api/v1/shops/{context['shop_id']}"
 
@@ -380,13 +380,17 @@ def test_stock_actions_cover_manual_add_write_off_and_reversal(client):
     })
     assert manual.status_code == 201, manual.text
     assert manual.json()["reason"] is None
-    writeoff = client.post(f"{base}/inventory/actions", json={
-        "action_type": "WRITE_OFF",
+    adjustment = client.post(f"{base}/inventory/actions", json={
+        "action_type": "STOCK_ADJUSTMENT",
         "action_date": "2026-12-07",
+        "adjustment_direction": "DECREASE",
+        "reason_code": "OTHER",
         "reason": "Expired stock",
         "lines": [{"item_id": context["item_id"], "quantity": "2"}],
     })
-    assert writeoff.status_code == 201, writeoff.text
+    assert adjustment.status_code == 201, adjustment.text
+    assert adjustment.json()["adjustment_direction"] == "DECREASE"
+    assert adjustment.json()["reason_code"] == "OTHER"
     for removed_type in ("QUARANTINE", "RELEASE", "SUPPLIER_RETURN"):
         removed_action = client.post(f"{base}/inventory/actions", json={
             "action_type": removed_type,
@@ -431,13 +435,68 @@ def test_stock_actions_cover_manual_add_write_off_and_reversal(client):
     finally:
         db.close()
 
-    reversed_writeoff = client.post(
-        f"{base}/inventory/actions/{writeoff.json()['id']}/void"
+    reversed_adjustment = client.post(
+        f"{base}/inventory/actions/{adjustment.json()['id']}/void"
     )
-    assert reversed_writeoff.status_code == 200, reversed_writeoff.text
+    assert reversed_adjustment.status_code == 200, reversed_adjustment.text
     restored = client.get(f"{base}/inventory").json()[0]
     assert Decimal(restored["on_hand"]) == Decimal("10.0000")
     assert Decimal(restored["stock_value"]) == Decimal("100.00")
+
+
+def test_stock_increase_uses_item_cost_and_posts_adjustment_gain(client):
+    context = _create_shop_vendor_item(client)
+    base = f"/api/v1/shops/{context['shop_id']}"
+    response = client.post(f"{base}/inventory/actions", json={
+        "action_type": "STOCK_ADJUSTMENT",
+        "action_date": "2026-12-08",
+        "adjustment_direction": "INCREASE",
+        "reason_code": "PHYSICAL_COUNT",
+        "lines": [{"item_id": context["item_id"], "quantity": "3"}],
+    })
+    assert response.status_code == 201, response.text
+    stock = client.get(f"{base}/inventory").json()[0]
+    assert Decimal(stock["on_hand"]) == Decimal("3.0000")
+    assert Decimal(stock["stock_value"]) == Decimal("30.00")
+
+    db = client.app.state.test_sessions()
+    try:
+        gain_account = db.scalar(
+            select(Account).where(
+                Account.shop_id == context["shop_id"],
+                Account.system_key == "INVENTORY_ADJUSTMENT_GAIN",
+            )
+        )
+        gain_journal = db.scalar(
+            select(JournalLine).where(
+                JournalLine.shop_id == context["shop_id"],
+                JournalLine.account_id == gain_account.id,
+            )
+        )
+        assert gain_journal.credit == Decimal("30.00")
+    finally:
+        db.close()
+
+
+def test_stock_adjustments_require_reason_and_other_details(client):
+    context = _create_shop_vendor_item(client)
+    base = f"/api/v1/shops/{context['shop_id']}"
+    missing_reason = client.post(f"{base}/inventory/actions", json={
+        "action_type": "STOCK_ADJUSTMENT",
+        "action_date": "2026-12-08",
+        "adjustment_direction": "DECREASE",
+        "lines": [{"item_id": context["item_id"], "quantity": "1"}],
+    })
+    assert missing_reason.status_code == 422
+
+    missing_details = client.post(f"{base}/inventory/actions", json={
+        "action_type": "STOCK_ADJUSTMENT",
+        "action_date": "2026-12-08",
+        "adjustment_direction": "INCREASE",
+        "reason_code": "OTHER",
+        "lines": [{"item_id": context["item_id"], "quantity": "1"}],
+    })
+    assert missing_details.status_code == 422
 
 
 def test_manual_stock_add_credits_the_items_purchase_account(client):

@@ -146,7 +146,22 @@ class MovementKind(StrEnum):
 
 class InventoryActionType(StrEnum):
     MANUAL_RECEIPT = "MANUAL_RECEIPT"
-    WRITE_OFF = "WRITE_OFF"
+    STOCK_ADJUSTMENT = "STOCK_ADJUSTMENT"
+
+
+class InventoryAdjustmentDirection(StrEnum):
+    INCREASE = "INCREASE"
+    DECREASE = "DECREASE"
+
+
+class InventoryAdjustmentReason(StrEnum):
+    EXPIRED = "EXPIRED"
+    SPOILED = "SPOILED"
+    DAMAGED = "DAMAGED"
+    STOLEN = "STOLEN"
+    PHYSICAL_COUNT = "PHYSICAL_COUNT"
+    ENTRY_CORRECTION = "ENTRY_CORRECTION"
+    OTHER = "OTHER"
 
 
 class AuditColumns:
@@ -810,6 +825,20 @@ class InventoryAction(ShopScoped, Base):
         ForeignKeyConstraint(
             ["shop_id", "journal_entry_id"], ["journal_entries.shop_id", "journal_entries.id"]
         ),
+        CheckConstraint(
+            "action_type IN ('MANUAL_RECEIPT', 'STOCK_ADJUSTMENT')",
+            name="ck_inventory_action_type",
+        ),
+        CheckConstraint(
+            "(action_type = 'MANUAL_RECEIPT' AND adjustment_direction IS NULL AND reason_code IS NULL) "
+            "OR (action_type = 'STOCK_ADJUSTMENT' AND adjustment_direction IS NOT NULL AND reason_code IS NOT NULL)",
+            name="ck_inventory_action_adjustment_fields",
+        ),
+        CheckConstraint(
+            "reason_code IS NULL OR reason_code <> 'OTHER' "
+            "OR (reason IS NOT NULL AND length(trim(reason)) > 0)",
+            name="ck_inventory_action_other_reason_details",
+        ),
         Index("ix_inventory_actions_shop_date", "shop_id", "action_date"),
     )
     action_number: Mapped[str] = mapped_column(String(40), nullable=False)
@@ -818,6 +847,12 @@ class InventoryAction(ShopScoped, Base):
     )
     action_date: Mapped[date] = mapped_column(Date, nullable=False)
     reason: Mapped[str | None] = mapped_column(String(250))
+    adjustment_direction: Mapped[InventoryAdjustmentDirection | None] = mapped_column(
+        enum_column(InventoryAdjustmentDirection, "inventory_adjustment_direction")
+    )
+    reason_code: Mapped[InventoryAdjustmentReason | None] = mapped_column(
+        enum_column(InventoryAdjustmentReason, "inventory_adjustment_reason")
+    )
     offset_account_id: Mapped[int | None] = mapped_column(Integer)
     journal_entry_id: Mapped[int | None] = mapped_column(Integer)
     voided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

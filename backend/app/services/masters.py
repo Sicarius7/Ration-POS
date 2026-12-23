@@ -17,6 +17,7 @@ SYSTEM_ACCOUNTS = (
     ("VENDOR_ADVANCES", "1400", "Vendor Advances", AccountType.ASSET),
     ("OPENING_BALANCE_EQUITY", "3000", "Opening Balance Equity", AccountType.EQUITY),
     ("SALES", "4000", "Sales", AccountType.INCOME),
+    ("INVENTORY_ADJUSTMENT_GAIN", "4200", "Inventory Adjustment Gain", AccountType.INCOME),
     ("COGS", "5100", "Cost of Goods Sold", AccountType.EXPENSE),
     ("PURCHASES", "5000", "Purchases", AccountType.EXPENSE),
     ("INVENTORY_LOSS", "5200", "Inventory Loss / Damaged Goods", AccountType.EXPENSE),

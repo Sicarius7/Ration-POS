@@ -14,6 +14,7 @@ from app.models import (
     BillItem,
     BillStatus,
     InventoryBalance,
+    InventoryAdjustmentDirection,
     InventoryAction,
     InventoryActionItem,
     InventoryActionType,
@@ -751,6 +752,8 @@ def create_inventory_action(
         action_type=payload.action_type,
         action_date=payload.action_date,
         reason=payload.reason,
+        adjustment_direction=payload.adjustment_direction,
+        reason_code=payload.reason_code,
     )
     session.add(action)
     session.flush()
@@ -792,19 +795,39 @@ def create_inventory_action(
                 session, shop_id, "PURCHASES"
             ).id
             manual_value_by_account[purchase_account_id] += value_amount
-        elif payload.action_type == InventoryActionType.WRITE_OFF:
-            if line.quantity > on_hand:
-                raise DomainError("Stock action quantity exceeds on-hand stock", 409)
-            if on_hand <= 0:
-                raise DomainError("No stock is available for this action", 409)
-            quantity_delta = -line.quantity
-            value_amount = (
-                stock_value
-                if line.quantity == on_hand
-                else money(stock_value * line.quantity / on_hand)
-            )
-            if value_amount > 0:
-                unit_cost = (value_amount / line.quantity).quantize(Decimal("0.0001"))
+        elif payload.action_type == InventoryActionType.STOCK_ADJUSTMENT:
+            if payload.adjustment_direction == InventoryAdjustmentDirection.INCREASE:
+                if on_hand > 0:
+                    if line.unit_cost is not None:
+                        raise DomainError(
+                            "Unit cost is not used when increasing existing stock",
+                            422,
+                        )
+                    unit_cost = (stock_value / on_hand).quantize(Decimal("0.0001"))
+                elif line.unit_cost is not None:
+                    unit_cost = line.unit_cost
+                elif item.cost_price is not None:
+                    unit_cost = item.cost_price.quantize(Decimal("0.0001"))
+                else:
+                    raise DomainError(
+                        "A unit cost is required to increase stock when no cost is available",
+                        422,
+                    )
+                quantity_delta = line.quantity
+                value_amount = money(line.quantity * unit_cost)
+            else:
+                if line.quantity > on_hand:
+                    raise DomainError("Stock adjustment quantity exceeds on-hand stock", 409)
+                if on_hand <= 0:
+                    raise DomainError("No stock is available to decrease", 409)
+                quantity_delta = -line.quantity
+                value_amount = (
+                    stock_value
+                    if line.quantity == on_hand
+                    else money(stock_value * line.quantity / on_hand)
+                )
+                if value_amount > 0:
+                    unit_cost = (value_amount / line.quantity).quantize(Decimal("0.0001"))
 
         action_item = InventoryActionItem(
             shop_id=shop_id,
@@ -829,8 +852,9 @@ def create_inventory_action(
             value_delta=(
                 value_amount
                 if payload.action_type == InventoryActionType.MANUAL_RECEIPT
-                else -value_amount if payload.action_type == InventoryActionType.WRITE_OFF
-                else Decimal("0.00")
+                else value_amount
+                if payload.adjustment_direction == InventoryAdjustmentDirection.INCREASE
+                else -value_amount
             ),
         )
 
@@ -852,7 +876,10 @@ def create_inventory_action(
                     if amount
                 ],
             ]
-        elif payload.action_type == InventoryActionType.WRITE_OFF:
+        elif (
+            payload.action_type == InventoryActionType.STOCK_ADJUSTMENT
+            and payload.adjustment_direction == InventoryAdjustmentDirection.DECREASE
+        ):
             journal_lines = [
                 PostingLine(
                     account_id=_system_account(session, shop_id, "INVENTORY_LOSS").id,
@@ -863,6 +890,21 @@ def create_inventory_action(
                     account_id=inventory_account_id,
                     credit=total_value,
                     memo="Write off inventory",
+                ),
+            ]
+        elif payload.action_type == InventoryActionType.STOCK_ADJUSTMENT:
+            journal_lines = [
+                PostingLine(
+                    account_id=inventory_account_id,
+                    debit=total_value,
+                    memo="Stock increase adjustment",
+                ),
+                PostingLine(
+                    account_id=_system_account(
+                        session, shop_id, "INVENTORY_ADJUSTMENT_GAIN"
+                    ).id,
+                    credit=total_value,
+                    memo="Inventory adjustment gain",
                 ),
             ]
         else:

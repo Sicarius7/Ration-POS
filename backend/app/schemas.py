@@ -10,6 +10,8 @@ from app.models import (
     AccountType,
     AddressOwner,
     DiscountScope,
+    InventoryAdjustmentDirection,
+    InventoryAdjustmentReason,
     InventoryActionType,
     ItemType,
     POSPaymentMethod,
@@ -355,6 +357,8 @@ class InventoryActionInput(APIModel):
     action_type: InventoryActionType
     action_date: date
     reason: str | None = Field(default=None, max_length=250)
+    adjustment_direction: InventoryAdjustmentDirection | None = None
+    reason_code: InventoryAdjustmentReason | None = None
     lines: list[InventoryActionLineInput] = Field(min_length=1)
 
     @field_validator("reason")
@@ -371,10 +375,19 @@ class InventoryActionInput(APIModel):
         if self.action_type == InventoryActionType.MANUAL_RECEIPT:
             if any(line.unit_cost is None for line in self.lines):
                 raise ValueError("Manual stock additions require a unit cost for each item")
-        if self.action_type != InventoryActionType.MANUAL_RECEIPT and any(
-            line.unit_cost is not None for line in self.lines
+            if self.adjustment_direction is not None or self.reason_code is not None:
+                raise ValueError("Adjustment direction and reason are only used for stock adjustments")
+        else:
+            if self.adjustment_direction is None or self.reason_code is None:
+                raise ValueError("Stock adjustments require a direction and reason")
+            if self.reason_code == InventoryAdjustmentReason.OTHER and self.reason is None:
+                raise ValueError("Other stock adjustments require reason details")
+        if (
+            self.action_type != InventoryActionType.MANUAL_RECEIPT
+            and self.adjustment_direction != InventoryAdjustmentDirection.INCREASE
+            and any(line.unit_cost is not None for line in self.lines)
         ):
-            raise ValueError("Unit cost is only used for manual stock additions")
+            raise ValueError("Unit cost is only used for stock increases")
         return self
 
 

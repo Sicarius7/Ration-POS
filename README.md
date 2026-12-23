@@ -42,7 +42,7 @@ Tests use SQLite with foreign-key enforcement for fast behavior checks. PostgreS
 
 ## Frontend
 
-The React/TypeScript workspace lives in `frontend`. It includes a responsive dashboard with stock value, quantity, and inventory snapshot overviews, a POS checkout for barcode/name search, saved orders, optional customer details, mixed cash/online payments, and sale returns, shop setup, GOODS catalog, Stock Management pages for balances, manual and bill-based stock additions, and write-offs, vendor/address directory, purchase orders, partial stock receipts, vendor bills, bill payments, and vendor credits. Documents and summary data are loaded from the API; the Vite development server proxies `/api` requests to `http://localhost:8000`.
+The React/TypeScript workspace lives in `frontend`. It includes a responsive dashboard with stock value, quantity, and inventory snapshot overviews, a POS checkout for barcode/name search, saved orders, optional customer details, mixed cash/online payments, and sale returns, shop setup, GOODS catalog, Stock Management pages for balances, manual and bill-based stock additions, and stock adjustments, vendor/address directory, purchase orders, partial stock receipts, vendor bills, bill payments, and vendor credits. Documents and summary data are loaded from the API; the Vite development server proxies `/api` requests to `http://localhost:8000`.
 
 Run the API first, then start the frontend in another terminal:
 
@@ -97,8 +97,8 @@ All routes below are prefixed with `/api/v1`. Requests use JSON except image and
 - `GET /shops/{shop_id}/inventory?q=...` returns active catalog items with on-hand, available, stock value, and average unit cost. Available stock equals on-hand stock.
 - `POST /shops/{shop_id}/inventory/opening-balances` records positive starting quantities and unit cost. Each item can have opening stock recorded only before any stock movement; opening value is offset to Opening Balance Equity.
 - `POST /shops/{shop_id}/bills/{bill_id}/inventory-receipts` posts a physical receipt with a date and one or more bill-item quantities. Only posted, non-void bills and catalog-linked bill lines are eligible; partial receipts are supported, and received quantities cannot exceed the remaining bill quantity.
-- `GET|POST /shops/{shop_id}/inventory/actions` lists and records `MANUAL_RECEIPT` and `WRITE_OFF` actions; the action reason is optional. `POST .../inventory/actions/{action_id}/void` appends reversing movements and journals.
-- Manual additions require a unit cost and credit the item's purchase account (or the system Purchases account if the item has no purchase account); no source account is selected during entry. Write-offs remove stock at moving weighted-average cost and debit Inventory Loss / Damaged Goods. Bill payments and vendor credits do not change physical stock.
+- `GET|POST /shops/{shop_id}/inventory/actions` lists and records `MANUAL_RECEIPT` and `STOCK_ADJUSTMENT` actions. Adjustments require an `adjustment_direction` (`INCREASE` or `DECREASE`) and `reason_code` (`EXPIRED`, `SPOILED`, `DAMAGED`, `STOLEN`, `PHYSICAL_COUNT`, `ENTRY_CORRECTION`, or `OTHER`); `OTHER` requires descriptive `reason` details. `POST .../inventory/actions/{action_id}/void` appends reversing movements and journals.
+- Manual additions require a unit cost and credit the item's purchase account (or the system Purchases account if the item has no purchase account); no source account is selected during entry. Decreases remove stock at moving weighted-average cost and debit Inventory Loss / Damaged Goods. Increases use the current average cost, or item cost / a supplied unit cost when no stock exists, and credit Inventory Adjustment Gain. Bill payments and vendor credits do not change physical stock.
 
 ### Point-of-sale checkout
 
