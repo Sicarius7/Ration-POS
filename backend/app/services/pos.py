@@ -295,6 +295,8 @@ def complete_pos_sale(
     )
     if sale is None:
         raise DomainError("POS sale not found", 404)
+    if sale.status == POSSaleStatus.COMPLETED:
+        return sale
     if sale.status != POSSaleStatus.DRAFT:
         raise DomainError("Only saved orders can be checked out", 409)
     lines = session.scalars(

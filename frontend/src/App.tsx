@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { api, dateLabel, json, limitDecimalPlaces, money, shopPath, stepNumberInput, text, type Row } from "./api";
+import { formatLocalDate } from "./date";
 import POSPage from "./POSPage";
 
 type Screen = "overview" | "pos" | "items" | "inventory" | "stock-add" | "stock-adjustment" | "orders" | "receives" | "bills" | "payments" | "credits" | "directory" | "master-data";
@@ -65,7 +66,7 @@ const stockActionByScreen: Partial<Record<Screen, StockActionType>> = {
   "stock-adjustment": "STOCK_ADJUSTMENT",
 };
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => formatLocalDate();
 let documentLineSequence = 0;
 const nextDocumentLineId = () => `line-${++documentLineSequence}`;
 const roundCurrency = (amount: number) => Math.round((amount + Number.EPSILON) * 100) / 100;

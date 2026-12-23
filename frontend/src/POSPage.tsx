@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
 import { api, json, limitDecimalPlaces, money, stepNumberInput, type Row } from "./api";
+   import { formatLocalDate } from "./date";
 
 type POSItem = {
   id: number;
@@ -28,7 +29,7 @@ type POSPageProps = {
   onRefresh: () => Promise<void>;
 };
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => formatLocalDate();
 const roundMoney = (amount: number) => Math.round((amount + Number.EPSILON) * 100) / 100;
 const asNumber = (value: unknown) => {
   const number = Number(value ?? 0);
@@ -214,22 +215,61 @@ export default function POSPage({ shopId, sales, returns, onRefresh }: POSPagePr
     setWorking(true);
     setError("");
     setMessage("");
+    let saleId = editingSaleId;
+    const salesPath = `/shops/${shopId}/pos/sales`;
+    const finishCompletedSale = async (saleNumber: unknown) => {
+      clearBasket();
+      setMessage(`Sale ${String(saleNumber ?? "")} completed.`);
+      try {
+        await onRefresh();
+      } catch (caught) {
+        setError(caught instanceof Error
+          ? `Sale completed, but the workspace could not refresh: ${caught.message}`
+          : "Sale completed, but the workspace could not refresh.");
+      }
+    };
     try {
-      const path = `/shops/${shopId}/pos/sales${editingSaleId ? `/${editingSaleId}` : ""}`;
-      const saved = await api<Row>(path, json(editingSaleId ? "PUT" : "POST", salePayload()));
+      if (saleId) {
+        const existing = await api<POSSale>(`${salesPath}/${saleId}`);
+        if (existing.status === "COMPLETED") {
+          await finishCompletedSale(existing.sale_number);
+          return;
+        }
+      }
+
+      const saved = await api<POSSale>(
+        `${salesPath}${saleId ? `/${saleId}` : ""}`,
+        json(saleId ? "PUT" : "POST", salePayload()),
+      );
+      saleId = Number(saved.id);
+      setEditingSaleId(saleId);
       const payments = [
         ...(asNumber(cashAmount) > 0 ? [{ method: "CASH", amount: asNumber(cashAmount) }] : []),
         ...(asNumber(onlineAmount) > 0 ? [{ method: "ONLINE", amount: asNumber(onlineAmount) }] : []),
       ];
       const completed = await api<POSSale>(
-        `/shops/${shopId}/pos/sales/${saved.id}/complete`,
+        `${salesPath}/${saleId}/complete`,
         json("POST", { payments }),
       );
-      clearBasket();
-      await onRefresh();
-      setMessage(`Sale ${String(completed.sale_number ?? "")} completed.`);
+      await finishCompletedSale(completed.sale_number);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not complete this sale");
+      const message = caught instanceof Error ? caught.message : "Could not complete this sale";
+      if (saleId) {
+        try {
+          const current = await api<POSSale>(`${salesPath}/${saleId}`);
+          if (current.status === "COMPLETED") {
+            await finishCompletedSale(current.sale_number);
+            return;
+          }
+        } catch (verificationError) {
+          const detail = verificationError instanceof Error
+            ? verificationError.message
+            : "unknown error";
+          setError(`${message}. Could not verify whether the sale completed: ${detail}`);
+          return;
+        }
+      }
+      setError(message);
     } finally {
       setWorking(false);
     }

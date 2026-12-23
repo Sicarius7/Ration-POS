@@ -236,6 +236,40 @@ def test_pos_rejects_overpayment_and_over_return(client):
     assert too_many.status_code == 409
 
 
+def test_repeating_pos_checkout_returns_completed_sale_without_posting_twice(client):
+    context = _pos_context(client)
+    shop_id = context["shop_id"]
+    sale = _create_sale(client, context, quantity=1)
+    sale_url = f"/api/v1/shops/{shop_id}/pos/sales/{sale['id']}"
+    payload = {"payments": [{"method": "CASH", "amount": "5.00"}]}
+
+    completed = client.post(f"{sale_url}/complete", json=payload)
+    assert completed.status_code == 200, completed.text
+
+    replay = client.post(f"{sale_url}/complete", json=payload)
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["id"] == completed.json()["id"]
+    assert replay.json()["status"] == "COMPLETED"
+
+    fetched = client.get(sale_url)
+    assert fetched.status_code == 200, fetched.text
+    assert fetched.json()["status"] == "COMPLETED"
+
+    db = client.app.state.test_sessions()
+    try:
+        sale_journals = db.scalars(
+            select(JournalEntry).where(
+                JournalEntry.shop_id == shop_id,
+                JournalEntry.source_type == "POS_SALE",
+                JournalEntry.source_id == sale["id"],
+            )
+        ).all()
+        assert len(sale_journals) == 1
+        assert len(fetched.json()["payments"]) == 1
+    finally:
+        db.close()
+
+
 def test_pos_accepts_return_without_receipt_at_current_price(client):
     context = _pos_context(client)
     shop_id = context["shop_id"]

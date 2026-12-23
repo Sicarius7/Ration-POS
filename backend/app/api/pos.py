@@ -23,7 +23,7 @@ from app.schemas import (
     POSSaleCompleteInput,
     POSSaleInput,
 )
-from app.services.common import require_shop
+from app.services.common import DomainError, require_shop
 from app.services.pos import (
     add_pos_payment,
     complete_pos_sale,
@@ -162,6 +162,16 @@ def get_pos_sales(
         .limit(limit)
     ).all()
     return [_sale_response(session, sale) for sale in sales]
+
+
+@router.get("/shops/{shop_id}/pos/sales/{sale_id}")
+def get_pos_sale(shop_id: int, sale_id: int, session: Session = Depends(get_db)):
+    sale = session.scalar(
+        select(POSSale).where(POSSale.shop_id == shop_id, POSSale.id == sale_id)
+    )
+    if sale is None:
+        raise DomainError("POS sale not found", 404)
+    return _sale_response(session, sale)
 
 
 @router.post("/shops/{shop_id}/pos/sales", status_code=201)
