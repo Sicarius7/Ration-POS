@@ -80,7 +80,6 @@ def _bill_response(session: Session, bill: Bill) -> dict:
     receipts_by_id = {receipt.id: receipt for receipt in receipts}
     receipt_lines_by_id: dict[int, list[BillInventoryReceiptItem]] = {}
     received_by_bill_item: dict[int, Decimal] = {}
-    quarantined_by_bill_item: dict[int, Decimal] = {}
     for line in receipt_lines:
         receipt_lines_by_id.setdefault(line.receipt_id, []).append(line)
         if receipts_by_id[line.receipt_id].voided_at is None:
@@ -88,17 +87,10 @@ def _bill_response(session: Session, bill: Bill) -> dict:
                 received_by_bill_item.get(line.bill_item_id, Decimal(0))
                 + line.quantity_received
             )
-            quarantined_by_bill_item[line.bill_item_id] = (
-                quarantined_by_bill_item.get(line.bill_item_id, Decimal(0))
-                + line.quarantined_quantity
-            )
     for line in result["lines"]:
         received = received_by_bill_item.get(line["id"], Decimal(0))
         quantity = Decimal(line["quantity"])
         line["received_quantity"] = format(received, "f")
-        line["quarantined_quantity"] = format(
-            quarantined_by_bill_item.get(line["id"], Decimal(0)), "f"
-        )
         line["remaining_quantity"] = format(max(Decimal(0), quantity - received), "f")
     result["inventory_receipts"] = [
         {

@@ -42,7 +42,7 @@ Tests use SQLite with foreign-key enforcement for fast behavior checks. PostgreS
 
 ## Frontend
 
-The React/TypeScript workspace lives in `frontend`. It includes a responsive dashboard with stock value, quantity, quarantine, and inventory snapshot overviews, a POS checkout for barcode/name search, saved orders, optional customer details, mixed cash/online payments, and sale returns, shop setup, GOODS catalog, Stock Management pages for balances, manual and bill-based stock additions, quarantine, supplier returns, and write-offs, vendor/address directory, purchase orders, partial stock receipts, vendor bills, bill payments, and vendor credits. Documents and summary data are loaded from the API; the Vite development server proxies `/api` requests to `http://localhost:8000`.
+The React/TypeScript workspace lives in `frontend`. It includes a responsive dashboard with stock value, quantity, and inventory snapshot overviews, a POS checkout for barcode/name search, saved orders, optional customer details, mixed cash/online payments, and sale returns, shop setup, GOODS catalog, Stock Management pages for balances, manual and bill-based stock additions, and write-offs, vendor/address directory, purchase orders, partial stock receipts, vendor bills, bill payments, and vendor credits. Documents and summary data are loaded from the API; the Vite development server proxies `/api` requests to `http://localhost:8000`.
 
 Run the API first, then start the frontend in another terminal:
 
@@ -69,7 +69,7 @@ The ORM schema in `backend/app/models.py` includes:
 
 Rows carry creation/update timestamps; soft-deletable masters also carry `deleted_at`. Major document rows retain the shop and delivery address snapshots when the PO is sent, bill is opened, or a credit note is opened. Advanced payments do not require a delivery address. Snapshot JSON is immutable through the API.
 
-New shops receive system accounts for Accounts Payable, Cash, Bank, Accounts Receivable, Inventory, Input GST, Output GST, Vendor Advances, Sales, Cost of Goods Sold, Purchases, Supplier Returns Clearing, Opening Balance Equity, and Inventory Loss / Damaged Goods. Existing shops receive system accounts through migrations. System accounts cannot be changed or deleted. Additional accounts, vendors, categories, brands, manufacturers, units, shipment preferences, and tax codes are managed per shop.
+New shops receive system accounts for Accounts Payable, Cash, Bank, Accounts Receivable, Inventory, Input GST, Output GST, Vendor Advances, Sales, Cost of Goods Sold, Purchases, Opening Balance Equity, and Inventory Loss / Damaged Goods. Existing shops receive system accounts through migrations. System accounts cannot be changed or deleted. Additional accounts, vendors, categories, brands, manufacturers, units, shipment preferences, and tax codes are managed per shop.
 
 ## API reference
 
@@ -94,12 +94,11 @@ All routes below are prefixed with `/api/v1`. Requests use JSON except image and
 
 ### Inventory
 
-- `GET /shops/{shop_id}/inventory?q=...` returns active catalog items with on-hand, quarantined, available, stock value, and average unit cost. Available is on-hand less quarantined.
-- `POST /shops/{shop_id}/inventory/opening-balances` records positive starting quantities, optional quarantined quantities, and unit cost. Each item can have opening stock recorded only before any stock movement; opening value is offset to Opening Balance Equity.
+- `GET /shops/{shop_id}/inventory?q=...` returns active catalog items with on-hand, available, stock value, and average unit cost. Available stock equals on-hand stock.
+- `POST /shops/{shop_id}/inventory/opening-balances` records positive starting quantities and unit cost. Each item can have opening stock recorded only before any stock movement; opening value is offset to Opening Balance Equity.
 - `POST /shops/{shop_id}/bills/{bill_id}/inventory-receipts` posts a physical receipt with a date and one or more bill-item quantities. Only posted, non-void bills and catalog-linked bill lines are eligible; partial receipts are supported, and received quantities cannot exceed the remaining bill quantity.
-- `GET|POST /shops/{shop_id}/inventory/actions` lists and records `MANUAL_RECEIPT`, `QUARANTINE`, `RELEASE`, `SUPPLIER_RETURN`, and `WRITE_OFF` actions; the action reason is optional. `POST .../inventory/actions/{action_id}/void` appends reversing movements and journals.
-- Manual additions require a unit cost and credit the item's purchase account (or the system Purchases account if the item has no purchase account); no source account is selected during entry. Quarantine and release only move quantities between available and quarantined stock. Supplier returns remove stock at moving weighted-average cost and debit Supplier Returns Clearing; when the vendor credit is recorded, use that clearing account to clear the balance. Bill-linked returns cannot exceed received quantities, and linked returns must be voided before voiding their bill receipts.
-- Write-offs remove available or quarantined stock at moving weighted-average cost and debit Inventory Loss / Damaged Goods. Quarantined quantities remain included in on-hand stock but are excluded from available stock. Bill payments and vendor credits do not change physical stock.
+- `GET|POST /shops/{shop_id}/inventory/actions` lists and records `MANUAL_RECEIPT` and `WRITE_OFF` actions; the action reason is optional. `POST .../inventory/actions/{action_id}/void` appends reversing movements and journals.
+- Manual additions require a unit cost and credit the item's purchase account (or the system Purchases account if the item has no purchase account); no source account is selected during entry. Write-offs remove stock at moving weighted-average cost and debit Inventory Loss / Damaged Goods. Bill payments and vendor credits do not change physical stock.
 
 ### Point-of-sale checkout
 
@@ -108,7 +107,7 @@ All routes below are prefixed with `/api/v1`. Requests use JSON except image and
 - Complete a saved sale with `POST /shops/{shop_id}/pos/sales/{sale_id}/complete`, optionally providing cash and/or online payment amounts. Payments cannot exceed the total; the remaining balance is recorded in Accounts Receivable. Cash posts to Cash and online payments post to Bank. Additional collections use `POST .../{sale_id}/payments`.
 - Customer name and phone are optional. Sales use the item selling price and GST percentage saved on the item, check available stock, reduce inventory at moving weighted-average cost, and post the sale and COGS to the ledger.
 - Record a sale-linked return with `POST /shops/{shop_id}/pos/sales/{sale_id}/returns` when the customer has the bill. Each line requires a quantity and reason and includes a `restock` choice. Returned quantities cannot exceed the unreturned quantity sold. A return reduces any outstanding balance first and refunds any remainder in cash.
-- For a return without a bill, use `POST /shops/{shop_id}/pos/returns`; it uses the item's current selling price and GST, refunds in cash, and records a standalone return. `GET /shops/{shop_id}/pos/returns` lists these returns. Restockable items return to available stock; items marked not sellable return to quarantine.
+- For a return without a bill, use `POST /shops/{shop_id}/pos/returns`; it uses the item's current selling price and GST, refunds in cash, and records a standalone return. `GET /shops/{shop_id}/pos/returns` lists these returns. Restockable items return to stock; items marked not sellable are not added back to stock.
 - New shops receive Accounts Receivable and Output GST system accounts. Existing shops receive them through the POS migration.
 
 ### Purchase orders and receives
@@ -148,7 +147,7 @@ All routes below are prefixed with `/api/v1`. Requests use JSON except image and
 - PO: `DRAFT -> SENT -> PARTIALLY_RECEIVED -> RECEIVED`; `DRAFT` or an open sent PO may become `CANCELLED`. The PO cannot be cancelled after fully received or while a non-void bill exists.
 - PR: `DRAFT -> RECEIVED -> CANCELLED`; posting and cancelling update PO received quantities and status without changing stock. Historical inventory balances and movements from older receipts are retained unchanged, including when those receipts are cancelled.
 - Bill: `DRAFT -> OPEN -> PARTIALLY_PAID -> PAID`; posted bills can become `VOID` after paid payments are voided. Voiding reverses the original journal and restores active credit allocations.
-- Inventory: opening stock is recorded once per item before any stock movement; posted bill receipts can be partial; stock actions append immutable movements and balanced journals where value changes. Bill-linked supplier returns must be voided before the associated bill can be voided.
+- Inventory: opening stock is recorded once per item before any stock movement; posted bill receipts can be partial; stock actions append immutable movements and balanced journals where value changes.
 - Payment: `DRAFT -> PAID -> VOID`; paying locks the bill and records AP-vs-cash/bank journal entries. Voiding appends a reversing journal and restores bill balance.
 - POS sale: `DRAFT -> COMPLETED`; saved drafts can be resumed. Returns are sale-linked, append inventory movements and journals, and cannot exceed the remaining sold quantity.
 - Vendor credit: `DRAFT -> OPEN -> PARTIALLY_APPLIED -> APPLIED`; `OPEN` credits can be `VOID` only when no active allocation remains. Applying a credit locks both credit and bill and reduces `credits_remaining` and `balance_due` atomically.
@@ -166,6 +165,6 @@ All routes below are prefixed with `/api/v1`. Requests use JSON except image and
 ## Deliberate v1 boundaries
 
 - Customer master records, exchanges, and store credit are not implemented. POS customers are optional sale snapshots, and return refunds are cash-only.
-- Inventory valuation uses moving weighted-average costing. Supplier-return clearing is a temporary asset balance until the related vendor credit is entered against that account. Manual additions credit the item's purchase account, falling back to the system Purchases account.
+- Inventory valuation uses moving weighted-average costing. Manual additions credit the item's purchase account, falling back to the system Purchases account.
 - No authentication/roles, multi-organization tenant model, cross-shop vendor-credit use, or legacy database migration is included.
 - Categories, vendors, accounts, and catalog records are shop-isolated rather than globally shared.

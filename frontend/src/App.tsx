@@ -2,8 +2,8 @@ import { useCallback, useEffect, useId, useMemo, useState, type FormEvent, type 
 import { api, dateLabel, json, money, shopPath, text, type Row } from "./api";
 import POSPage from "./POSPage";
 
-type Screen = "overview" | "pos" | "items" | "inventory" | "stock-add" | "stock-quarantine" | "stock-returns" | "stock-writeoffs" | "orders" | "receives" | "bills" | "payments" | "credits" | "directory" | "master-data";
-type StockActionType = "MANUAL_RECEIPT" | "QUARANTINE" | "RELEASE" | "SUPPLIER_RETURN" | "WRITE_OFF";
+type Screen = "overview" | "pos" | "items" | "inventory" | "stock-add" | "stock-writeoffs" | "orders" | "receives" | "bills" | "payments" | "credits" | "directory" | "master-data";
+type StockActionType = "MANUAL_RECEIPT" | "WRITE_OFF";
 type ModalKind = "shop" | "item" | "vendor" | "order" | "receive" | "bill" | "payment" | "apply-credit" | "credit" | "advance" | "refund-advance" | "address" | "master-category" | "master-brand" | "master-manufacturer" | "master-unit" | "master-account" | "master-tax" | "master-shipment-preference" | null;
 type MasterCollection = "vendors" | "manufacturers" | "brands" | "categories" | "units" | "accounts" | "taxCodes" | "shipmentPreferences";
 type MasterRecords = Record<MasterCollection, Row[]>;
@@ -49,8 +49,6 @@ const navigation: { id: Screen; label: string; icon: string; group: string }[] =
   { id: "items", label: "Items", icon: "box", group: "Workspace" },
   { id: "inventory", label: "Overview", icon: "grid", group: "Stock Management" },
   { id: "stock-add", label: "Add stock", icon: "plus", group: "Stock Management" },
-  { id: "stock-quarantine", label: "Quarantine", icon: "clock", group: "Stock Management" },
-  { id: "stock-returns", label: "Supplier returns", icon: "rotate", group: "Stock Management" },
   { id: "stock-writeoffs", label: "Write-offs", icon: "close", group: "Stock Management" },
   // { id: "orders", label: "Purchase orders", icon: "cart", group: "Purchasing" },
   // { id: "receives", label: "Receiving", icon: "receive", group: "Purchasing" },
@@ -62,8 +60,6 @@ const navigation: { id: Screen; label: string; icon: string; group: string }[] =
 ];
 
 const stockActionByScreen: Partial<Record<Screen, StockActionType>> = {
-  "stock-quarantine": "QUARANTINE",
-  "stock-returns": "SUPPLIER_RETURN",
   "stock-writeoffs": "WRITE_OFF",
 };
 
@@ -316,8 +312,6 @@ function App() {
     items: { label: "Add item", kind: "item" },
     inventory: null,
     "stock-add": null,
-    "stock-quarantine": null,
-    "stock-returns": null,
     "stock-writeoffs": null,
     orders: { label: "Create order", kind: "order" },
     receives: { label: "Receive goods", kind: "receive" },
@@ -451,8 +445,6 @@ function App() {
                   actionType={stockActionByScreen[screen]!}
                   actions={data.inventoryActions}
                   inventory={data.inventory}
-                  vendors={data.vendors}
-                  bills={data.bills}
                   search={search}
                   onVoid={(id) => {
                     if (!window.confirm("Void this stock action and reverse its inventory and accounting entries?")) return;
@@ -554,7 +546,7 @@ function App() {
 
 function subtitleFor(screen: Screen) {
   const descriptions: Record<Screen, string> = {
-    overview: "", pos: "Scan products, take payment, and keep the checkout moving.", items: "Your goods catalog, organized and ready for every purchase.", inventory: "Stock on hand, quarantine, and moving weighted-average valuation.", "stock-add": "Add stock manually or receive catalog items from vendor bills.", "stock-quarantine": "Move available units into quarantine for inspection.", "stock-returns": "Record physical stock returns to suppliers and track the associated clearing balance.", "stock-writeoffs": "Write off damaged or expired stock to Inventory Loss / Damaged Goods.", orders: "Create orders, track delivery, and keep your vendor commitments clear.",
+    overview: "", pos: "Scan products, take payment, and keep the checkout moving.", items: "Your goods catalog, organized and ready for every purchase.", inventory: "Stock on hand and moving weighted-average valuation.", "stock-add": "Add stock manually or receive catalog items from vendor bills.", "stock-writeoffs": "Write off damaged or expired stock to Inventory Loss / Damaged Goods.", orders: "Create orders, track delivery, and keep your vendor commitments clear.",
     receives: "Record partial deliveries without changing stock.", bills: "Track vendor invoices, balances, and what needs attention.", payments: "Track outgoing payments and bill settlement adjustments together.", credits: "Credit notes and advanced payments available to settle bills.", directory: "The people and places behind your purchasing workflow.", "master-data": "Manage the shared records used across your shop.",
   };
   return descriptions[screen];
@@ -563,9 +555,6 @@ function subtitleFor(screen: Screen) {
 function stockActionLabel(actionType: string) {
   const labels: Record<string, string> = {
     MANUAL_RECEIPT: "Manual addition",
-    QUARANTINE: "Quarantine",
-    RELEASE: "Quarantine release",
-    SUPPLIER_RETURN: "Supplier return",
     WRITE_OFF: "Write-off",
   };
   return labels[actionType] ?? actionType.replaceAll("_", " ");
@@ -574,9 +563,6 @@ function stockActionLabel(actionType: string) {
 function stockActionTitle(actionType: StockActionType) {
   return ({
     MANUAL_RECEIPT: "Add stock",
-    QUARANTINE: "Quarantine stock",
-    RELEASE: "Release quarantined stock",
-    SUPPLIER_RETURN: "Return stock to supplier",
     WRITE_OFF: "Write off stock",
   })[actionType];
 }
@@ -584,9 +570,6 @@ function stockActionTitle(actionType: StockActionType) {
 function stockActionSubtitle(actionType: StockActionType) {
   return ({
     MANUAL_RECEIPT: "Add items with a unit cost. The item’s purchase account is used automatically, and its value updates the moving weighted average.",
-    QUARANTINE: "Move available units into quarantine without changing their value.",
-    RELEASE: "Move quarantined units back into available stock without changing their value.",
-    SUPPLIER_RETURN: "Remove stock at its current average cost. The value posts to Supplier Returns Clearing until the vendor credit is entered.",
     WRITE_OFF: "Remove damaged or expired stock at its current average cost and charge Inventory Loss / Damaged Goods.",
   })[actionType];
 }
@@ -594,9 +577,6 @@ function stockActionSubtitle(actionType: StockActionType) {
 function stockActionSubmitLabel(actionType: StockActionType) {
   return ({
     MANUAL_RECEIPT: "Add stock",
-    QUARANTINE: "Quarantine stock",
-    RELEASE: "Release stock",
-    SUPPLIER_RETURN: "Record supplier return",
     WRITE_OFF: "Write off stock",
   })[actionType];
 }
@@ -675,7 +655,6 @@ function Dashboard({ data, counts, navigate, openModal }: {
 
 function DashboardStockOverview({ inventory, navigate }: { inventory: Row[]; navigate: (screen: Screen) => void }) {
   const stockedItems = inventory.filter((row) => Number(row.on_hand) > 0).length;
-  const quarantinedItems = inventory.filter((row) => Number(row.quarantined) > 0).length;
   const totalValue = inventory.reduce((sum, row) => sum + Number(row.stock_value ?? 0), 0);
   const rows = [...inventory].sort((left, right) =>
     String(left.name ?? "").localeCompare(String(right.name ?? ""))
@@ -692,16 +671,13 @@ function DashboardStockOverview({ inventory, navigate }: { inventory: Row[]; nav
       <Metric icon="box" label="Inventory value" amount={money(totalValue)} detail="Current stock value" tone="green" onClick={() => navigate("inventory")} />
       <Metric icon="box" label="Catalog items" amount={String(inventory.length)} detail="Items tracked in stock" tone="blue" onClick={() => navigate("inventory")} />
       <Metric icon="check" label="Items with stock" amount={String(stockedItems)} detail="Positive on-hand quantity" tone="green" onClick={() => navigate("inventory")} />
-      <Metric icon="clock" label="Quarantined items" amount={String(quarantinedItems)} detail="Items awaiting inspection" tone="peach" onClick={() => navigate("stock-quarantine")} />
     </div>
     <div className="stock-overview-table-heading"><strong>Inventory snapshot</strong><span>Showing {rows.length} of {inventory.length} items</span></div>
-    {rows.length ? <Table columns={["Item", "Unit", "On hand", "Quarantined", "Available", "Stock value"]}>
+    {rows.length ? <Table columns={["Item", "Unit", "On hand", "Stock value"]}>
       {rows.map((row) => <tr key={row.item_id}>
         <td><strong>{value(row, "name")}</strong><small className="table-secondary">{value(row, "sku")}</small></td>
         <td>{value(row, "unit_abbreviation")}</td>
         <td className="amount-cell">{quantityLabel(row.on_hand)}</td>
-        <td className="amount-cell">{quantityLabel(row.quarantined)}</td>
-        <td className="amount-cell balance-cell">{quantityLabel(row.available)}</td>
         <td className="amount-cell">{money(row.stock_value)}</td>
       </tr>)}
     </Table> : <EmptyInline title="No inventory yet" detail="Add stock manually or receive catalog items from a vendor bill." />}
@@ -735,17 +711,15 @@ function InventoryPage({ inventory, search }: { inventory: Row[]; search: string
   const query = search.toLowerCase();
   const rows = inventory.filter((row) => `${row.name} ${row.sku ?? ""}`.toLowerCase().includes(query));
   const stockedItems = inventory.filter((row) => Number(row.on_hand) > 0).length;
-  const quarantinedItems = inventory.filter((row) => Number(row.quarantined) > 0).length;
   const totalValue = inventory.reduce((sum, row) => sum + Number(row.stock_value ?? 0), 0);
   return <>
-    <div className="summary-strip"><span><strong>{inventory.length}</strong> catalog items</span><span><strong>{stockedItems}</strong> with stock</span><span><strong>{quarantinedItems}</strong> with quarantined stock</span><span><strong>{money(totalValue)}</strong> inventory value</span></div>
-    <div className="info-banner"><span className="info-banner-icon"><Icon name="box" /></span><span><strong>Available stock = on hand − quarantined.</strong><small>Stock movements use moving weighted-average cost. Receipts can come from vendor bills or manual additions.</small></span></div>
-    <section className="panel table-panel"><PanelTitle title="Shop inventory" detail="Physical quantity and moving weighted-average valuation" count={rows.length} /><Table columns={["Item", "SKU", "Unit", "On hand", "Quarantined", "Available", "Avg. cost", "Stock value", "Opening stock"]} empty={rows.length === 0 ? "No inventory items match this search." : undefined}>
+    <div className="summary-strip"><span><strong>{inventory.length}</strong> catalog items</span><span><strong>{stockedItems}</strong> with stock</span><span><strong>{money(totalValue)}</strong> inventory value</span></div>
+    <div className="info-banner"><span className="info-banner-icon"><Icon name="box" /></span><span><strong>Available stock equals on-hand stock.</strong><small>Stock movements use moving weighted-average cost. Receipts can come from vendor bills or manual additions.</small></span></div>
+    <section className="panel table-panel"><PanelTitle title="Shop inventory" detail="Physical quantity and moving weighted-average valuation" count={rows.length} /><Table columns={["Item", "SKU", "Unit", "On hand", "Avg. cost", "Stock value", "Opening stock"]} empty={rows.length === 0 ? "No inventory items match this search." : undefined}>
       {rows.map((row) => <tr key={row.item_id}>
         <td><div className="product-cell"><span className="product-thumb"><Icon name="box" size={19} /></span><strong>{value(row, "name")}</strong></div></td>
         <td className="mono">{value(row, "sku")}</td><td>{value(row, "unit_abbreviation")}</td>
-        <td className="amount-cell">{quantityLabel(row.on_hand)}</td><td className="amount-cell">{quantityLabel(row.quarantined)}</td>
-        <td className="amount-cell balance-cell">{quantityLabel(row.available)}</td>
+        <td className="amount-cell">{quantityLabel(row.on_hand)}</td>
         <td className="amount-cell">{money(row.average_unit_cost)}</td><td className="amount-cell">{money(row.stock_value)}</td>
         <td><span className={`status ${row.opening_balance_allowed ? "status-muted" : "status-success"}`}><i />{row.opening_balance_allowed ? "Available" : "Locked"}</span></td>
       </tr>)}
@@ -791,7 +765,7 @@ function StockAddPage({ actions, inventory, vendors, bills, search, onAddManuall
         <div><h3>Manual stock addition</h3><p>Add stock directly with a quantity and unit cost.</p></div>
         <button className="button button-primary" onClick={onAddManually}><Icon name="plus" size={16} />Add stock</button>
       </div>
-      <StockActionPage actionType="MANUAL_RECEIPT" actions={actions} inventory={inventory} vendors={vendors} bills={bills} search={search} onVoid={onVoid} />
+      <StockActionPage actionType="MANUAL_RECEIPT" actions={actions} inventory={inventory} search={search} onVoid={onVoid} />
     </> : <section className="panel table-panel">
       <PanelTitle title="Bills ready to receive" detail="Receive remaining catalog-item quantities from a vendor bill" count={rows.length} />
       <Table columns={["Bill", "Vendor", "Bill date", "Remaining items", "Bill total", ""]} empty={rows.length === 0 ? "No eligible bills with unreceived catalog items match this search." : undefined}>
@@ -813,12 +787,10 @@ function StockAddPage({ actions, inventory, vendors, bills, search, onAddManuall
   </>;
 }
 
-function StockActionPage({ actionType, actions, inventory, vendors, bills, search, onVoid }: {
+function StockActionPage({ actionType, actions, inventory, search, onVoid }: {
   actionType: StockActionType;
   actions: Row[];
   inventory: Row[];
-  vendors: Row[];
-  bills: Row[];
   search: string;
   onVoid: (id: number) => void;
 }) {
@@ -826,9 +798,7 @@ function StockActionPage({ actionType, actions, inventory, vendors, bills, searc
     if (action.action_type !== actionType) return false;
     const lines = Array.isArray(action.lines) ? action.lines as Row[] : [];
     const lineText = lines.map((line) => itemName(inventory, line.item_id)).join(" ");
-    const vendor = vendors.find((row) => Number(row.id) === Number(action.vendor_id));
-    const bill = bills.find((row) => Number(row.id) === Number(action.bill_id));
-    return `${action.action_number ?? ""} ${action.reason ?? ""} ${lineText} ${vendor?.name ?? ""} ${bill?.bill_number ?? ""}`
+    return `${action.action_number ?? ""} ${action.reason ?? ""} ${lineText}`
       .toLowerCase().includes(search.toLowerCase());
   });
   return <>
@@ -839,15 +809,12 @@ function StockActionPage({ actionType, actions, inventory, vendors, bills, searc
         {rows.map((action) => {
           const lines = Array.isArray(action.lines) ? action.lines as Row[] : [];
           const detail = lines.map((line) => `${quantityLabel(line.quantity)} × ${itemName(inventory, line.item_id)}`).join(", ");
-          const vendor = vendors.find((row) => Number(row.id) === Number(action.vendor_id));
-          const bill = bills.find((row) => Number(row.id) === Number(action.bill_id));
-          const relatedDocument = [vendor ? value(vendor, "name") : "", bill ? `Bill ${value(bill, "bill_number")}` : ""].filter(Boolean).join(" · ");
           const amount = lines.reduce((sum, line) => sum + Number(line.value_amount ?? 0), 0);
           const voided = Boolean(action.voided_at);
           return <tr key={action.id}>
             <td><strong>{value(action, "action_number")}</strong><small className="stock-history-kind">{stockActionLabel(value(action, "action_type"))}</small></td>
             <td>{dateLabel(action.action_date)}</td>
-            <td><strong>{value(action, "reason", "No reason provided")}</strong><small className="stock-history-kind">{[detail, relatedDocument].filter(Boolean).join(" · ") || "—"}</small></td>
+            <td><strong>{value(action, "reason", "No reason provided")}</strong><small className="stock-history-kind">{detail || "—"}</small></td>
             <td className="amount-cell">{amount ? money(amount) : "—"}</td>
             <td><Status status={voided ? "VOID" : "POSTED"} /></td>
             <td>{!voided && <button className="text-button danger-text-button" onClick={() => onVoid(Number(action.id))}>Void</button>}</td>
@@ -858,28 +825,23 @@ function StockActionPage({ actionType, actions, inventory, vendors, bills, searc
   </>;
 }
 
-function InventoryOpeningForm({ inventory, busy, onSubmit }: { inventory: Row[]; busy: boolean; onSubmit: (lines: { item_id: number; quantity: number; quarantined_quantity: number; unit_cost: number }[]) => void }) {
+function InventoryOpeningForm({ inventory, busy, onSubmit }: { inventory: Row[]; busy: boolean; onSubmit: (lines: { item_id: number; quantity: number; unit_cost: number }[]) => void }) {
   const eligibleItems = inventory.filter((row) => row.opening_balance_allowed);
-  const [quantities, setQuantities] = useState<Record<number, { quantity: string; quarantined: string; unit_cost: string }>>({});
+  const [quantities, setQuantities] = useState<Record<number, { quantity: string; unit_cost: string }>>({});
   const [formError, setFormError] = useState("");
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     let validationError = "";
     const lines = eligibleItems.flatMap((item) => {
-      const values = quantities[Number(item.item_id)] ?? { quantity: "", quarantined: "", unit_cost: "" };
+      const values = quantities[Number(item.item_id)] ?? { quantity: "", unit_cost: "" };
       const quantity = Number(values.quantity) || 0;
-      const quarantined = Number(values.quarantined) || 0;
       const unitCost = Number(values.unit_cost);
       if (quantity === 0) return [];
-      if (quarantined > quantity) {
-        validationError = `Quarantined quantity cannot exceed on hand for ${value(item, "name")}.`;
-        return [];
-      }
       if (!Number.isFinite(unitCost) || unitCost < 0) {
         validationError = `Enter a valid unit cost for ${value(item, "name")}.`;
         return [];
       }
-      return [{ item_id: Number(item.item_id), quantity, quarantined_quantity: quarantined, unit_cost: unitCost }];
+      return [{ item_id: Number(item.item_id), quantity, unit_cost: unitCost }];
     });
     if (validationError) {
       setFormError(validationError);
@@ -895,19 +857,15 @@ function InventoryOpeningForm({ inventory, busy, onSubmit }: { inventory: Row[];
   return <form className="form-body" onSubmit={submit}>
     <p className="form-note">Opening stock can be recorded once per item, before any stock activity. Enter the starting unit cost for weighted-average valuation.</p>
     {eligibleItems.length ? <div className="inventory-entry-list">
-      <div className="inventory-entry-heading inventory-opening-heading"><span>Item</span><span>On hand</span><span>Quarantined</span><span>Unit cost</span></div>
+      <div className="inventory-entry-heading inventory-opening-heading"><span>Item</span><span>On hand</span><span>Unit cost</span></div>
       {eligibleItems.map((item) => {
         const itemId = Number(item.item_id);
-        const values = quantities[itemId] ?? { quantity: "", quarantined: "", unit_cost: "" };
+        const values = quantities[itemId] ?? { quantity: "", unit_cost: "" };
         return <div className="inventory-entry-row inventory-opening-row" key={itemId}>
           <div><strong>{value(item, "name")}</strong><small>{value(item, "unit_abbreviation")}</small></div>
           <Field label="On hand"><input aria-label={`${value(item, "name")} on hand`} type="number" min="0" step="0.0001" value={values.quantity} onChange={(event) => {
             setFormError("");
             setQuantities((previous) => ({ ...previous, [itemId]: { ...values, quantity: event.target.value } }));
-          }} /></Field>
-          <Field label="Quarantined"><input aria-label={`${value(item, "name")} quarantined`} type="number" min="0" max={Number(values.quantity) || undefined} step="0.0001" value={values.quarantined} onChange={(event) => {
-            setFormError("");
-            setQuantities((previous) => ({ ...previous, [itemId]: { ...values, quarantined: event.target.value } }));
           }} /></Field>
           <Field label="Unit cost"><input aria-label={`${value(item, "name")} unit cost`} type="number" min="0" step="0.0001" value={values.unit_cost} onChange={(event) => {
             setFormError("");
@@ -921,7 +879,7 @@ function InventoryOpeningForm({ inventory, busy, onSubmit }: { inventory: Row[];
   </form>;
 }
 
-type StockActionLineForm = { item_id: string; quantity: string; quarantined_quantity: string; unit_cost: string; from_quarantine: boolean };
+type StockActionLineForm = { item_id: string; quantity: string; unit_cost: string };
 
 function InventoryActionForm({ actionType, data, shopId, busy, onSubmit, onCreateItem, onRefresh }: {
   actionType: StockActionType;
@@ -933,29 +891,19 @@ function InventoryActionForm({ actionType, data, shopId, busy, onSubmit, onCreat
   onSubmit: (payload: {
     action_type: StockActionType;
     action_date: string;
-    reason: string;
-    vendor_id?: number;
-    bill_id?: number;
-    lines: { item_id: number; quantity: number; quarantined_quantity?: number; unit_cost?: number; from_quarantine?: boolean }[];
+    reason?: string;
+    lines: { item_id: number; quantity: number; unit_cost?: number }[];
   }) => void;
 }) {
   const [actionDate, setActionDate] = useState(today());
   const [reason, setReason] = useState("");
-  const [vendorId, setVendorId] = useState("");
-  const [billId, setBillId] = useState("");
   const [creatingItem, setCreatingItem] = useState(false);
   const [lines, setLines] = useState<StockActionLineForm[]>([{
-    item_id: "", quantity: "", quarantined_quantity: "", unit_cost: "", from_quarantine: false,
+    item_id: "", quantity: "", unit_cost: "",
   }]);
   const [formError, setFormError] = useState("");
   const manual = actionType === "MANUAL_RECEIPT";
-  const returning = actionType === "SUPPLIER_RETURN";
   const inventory = data.inventory;
-  const vendors = data.vendors;
-  const bills = data.bills;
-  const billOptions = bills.filter((bill) =>
-    Number(bill.vendor_id) === Number(vendorId) && !["DRAFT", "VOID"].includes(activeStatus(bill.status))
-  );
   const updateLine = (index: number, patch: Partial<StockActionLineForm>) => {
     setFormError("");
     setLines((previous) => previous.map((line, lineIndex) =>
@@ -987,7 +935,7 @@ function InventoryActionForm({ actionType, data, shopId, busy, onSubmit, onCreat
       const emptyIndex = previous.findIndex((line) => !line.item_id);
       if (emptyIndex < 0) {
         return [...previous, {
-          item_id: String(itemId), quantity: "", quarantined_quantity: "", unit_cost: createdCost, from_quarantine: false,
+          item_id: String(itemId), quantity: "", unit_cost: createdCost,
         }];
       }
       return previous.map((line, index) => index === emptyIndex
@@ -1011,38 +959,22 @@ function InventoryActionForm({ actionType, data, shopId, busy, onSubmit, onCreat
       return;
     }
     for (const line of cleanLines) {
-      const quantity = Number(line.quantity);
       if (manual && (!line.unit_cost || !Number.isFinite(Number(line.unit_cost)) || Number(line.unit_cost) < 0)) {
         setFormError("Enter a valid unit cost for every added item.");
         return;
       }
-      const quarantined = Number(line.quarantined_quantity) || 0;
-      if (quarantined > quantity) {
-        setFormError("Quarantined quantity cannot exceed the added quantity.");
-        return;
-      }
-    }
-    if (returning && !vendorId) {
-      setFormError("Choose the supplier receiving the returned stock.");
-      return;
     }
     setFormError("");
     onSubmit({
       action_type: actionType,
       action_date: actionDate,
       ...(reason.trim() ? { reason: reason.trim() } : {}),
-      ...(returning ? {
-        vendor_id: Number(vendorId),
-        ...(billId ? { bill_id: Number(billId) } : {}),
-      } : {}),
       lines: cleanLines.map((line) => ({
         item_id: Number(line.item_id),
         quantity: Number(line.quantity),
         ...(manual ? {
-          quarantined_quantity: Number(line.quarantined_quantity) || 0,
           unit_cost: Number(line.unit_cost),
         } : {}),
-        ...((returning || actionType === "WRITE_OFF") ? { from_quarantine: line.from_quarantine } : {}),
       })),
     });
   };
@@ -1051,26 +983,18 @@ function InventoryActionForm({ actionType, data, shopId, busy, onSubmit, onCreat
     <p className="form-note">{stockActionSubtitle(actionType)}</p>
     <div className="form-grid">
       <Field label="Action date" required><input required type="date" value={actionDate} onChange={(event) => setActionDate(event.target.value)} /></Field>
-      {returning && <>
-        <Field label="Supplier" required><select required value={vendorId} onChange={(event) => { setVendorId(event.target.value); setBillId(""); }}><option value="">Choose supplier</option>{vendors.map((vendor) => <option key={vendor.id} value={vendor.id}>{value(vendor, "name")}</option>)}</select></Field>
-        <Field label="Linked bill (optional)"><select value={billId} onChange={(event) => setBillId(event.target.value)}><option value="">Not linked to a bill</option>{billOptions.map((bill) => <option key={bill.id} value={bill.id}>{value(bill, "bill_number")} · {dateLabel(bill.bill_date)}</option>)}</select></Field>
-      </>}
       <Field label="Reason (optional)" wide><input maxLength={250} value={reason} onChange={(event) => setReason(event.target.value)} placeholder="Add context for this stock action" /></Field>
     </div>
     {manual && <div className="stock-create-item-row"><span>Item not listed?</span><button className="text-button" type="button" onClick={() => setCreatingItem(true)}><Icon name="plus" size={14} /> Create new item</button></div>}
     <div className="stock-action-line-list">
       {lines.map((line, index) => <div className="stock-action-line" key={index}>
-        <Field label="Item" required><select required value={line.item_id} onChange={(event) => selectItem(index, event.target.value)}><option value="">Choose item</option>{inventory.map((item) => <option key={item.item_id} value={item.item_id}>{value(item, "name")} · available {quantityLabel(item.available)} / quarantined {quantityLabel(item.quarantined)}</option>)}</select></Field>
+        <Field label="Item" required><select required value={line.item_id} onChange={(event) => selectItem(index, event.target.value)}><option value="">Choose item</option>{inventory.map((item) => <option key={item.item_id} value={item.item_id}>{value(item, "name")} · available {quantityLabel(item.available)}</option>)}</select></Field>
         <Field label={manual ? "Quantity to add" : "Quantity"} required><input required type="number" min="0.0001" step="0.0001" value={line.quantity} onChange={(event) => updateLine(index, { quantity: event.target.value })} /></Field>
-        {manual && <>
-          <Field label="Unit cost" required><input required type="number" min="0" step="0.0001" value={line.unit_cost} onChange={(event) => updateLine(index, { unit_cost: event.target.value })} /></Field>
-          <Field label="Quarantined quantity"><input type="number" min="0" max={Number(line.quantity) || undefined} step="0.0001" value={line.quarantined_quantity} onChange={(event) => updateLine(index, { quarantined_quantity: event.target.value })} /></Field>
-        </>}
-        {(returning || actionType === "WRITE_OFF") && <label className="stock-quarantine-toggle"><input type="checkbox" checked={line.from_quarantine} onChange={(event) => updateLine(index, { from_quarantine: event.target.checked })} />Take from quarantined stock</label>}
+        {manual && <Field label="Unit cost" required><input required type="number" min="0" step="0.0001" value={line.unit_cost} onChange={(event) => updateLine(index, { unit_cost: event.target.value })} /></Field>}
         {lines.length > 1 && <button className="icon-btn stock-line-remove" type="button" aria-label="Remove item line" onClick={() => setLines((previous) => previous.filter((_, lineIndex) => lineIndex !== index))}><Icon name="close" size={16} /></button>}
       </div>)}
     </div>
-    <button className="text-button stock-add-line" type="button" onClick={() => setLines((previous) => [...previous, { item_id: "", quantity: "", quarantined_quantity: "", unit_cost: "", from_quarantine: false }])}><Icon name="plus" size={14} /> Add another item</button>
+    <button className="text-button stock-add-line" type="button" onClick={() => setLines((previous) => [...previous, { item_id: "", quantity: "", unit_cost: "" }])}><Icon name="plus" size={14} /> Add another item</button>
     {formError && <div className="alert alert-error"><span>{formError}</span></div>}
       <FormFooter busy={busy} submit={stockActionSubmitLabel(actionType)} />
     </form>
@@ -1080,30 +1004,24 @@ function InventoryActionForm({ actionType, data, shopId, busy, onSubmit, onCreat
   </>;
 }
 
-function BillInventoryReceiptForm({ bill, items, units, busy, onSubmit }: { bill: Row; items: Row[]; units: Row[]; busy: boolean; onSubmit: (payload: { receipt_date: string; lines: { bill_item_id: number; quantity_received: number; quarantined_quantity: number }[] }) => void }) {
+function BillInventoryReceiptForm({ bill, items, units, busy, onSubmit }: { bill: Row; items: Row[]; units: Row[]; busy: boolean; onSubmit: (payload: { receipt_date: string; lines: { bill_item_id: number; quantity_received: number }[] }) => void }) {
   const billLines = Array.isArray(bill.lines) ? bill.lines as Row[] : [];
   const eligibleLines = billLines.filter((line) => line.item_id != null && Number(line.remaining_quantity ?? line.quantity) > 0);
-  const [quantities, setQuantities] = useState<Record<number, { quantity: string; quarantined: string }>>({});
+  const [quantities, setQuantities] = useState<Record<number, string>>({});
   const [formError, setFormError] = useState("");
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     let validationError = "";
     const lines = eligibleLines.flatMap((line) => {
       const lineId = Number(line.id);
-      const values = quantities[lineId] ?? { quantity: "", quarantined: "" };
-      const quantity = Number(values.quantity) || 0;
-      const quarantined = Number(values.quarantined) || 0;
+      const quantity = Number(quantities[lineId]) || 0;
       if (quantity === 0) return [];
       const remaining = Number(line.remaining_quantity ?? line.quantity);
       if (quantity > remaining) {
         validationError = `Quantity received cannot exceed the remaining ${quantityLabel(remaining)} for ${billItemName(line, items)}.`;
         return [];
       }
-      if (quarantined > quantity) {
-        validationError = `Quarantined quantity cannot exceed the received quantity for ${billItemName(line, items)}.`;
-        return [];
-      }
-      return [{ bill_item_id: lineId, quantity_received: quantity, quarantined_quantity: quarantined }];
+      return [{ bill_item_id: lineId, quantity_received: quantity }];
     });
     if (validationError) {
       setFormError(validationError);
@@ -1119,23 +1037,18 @@ function BillInventoryReceiptForm({ bill, items, units, busy, onSubmit }: { bill
   return <form className="form-body" onSubmit={submit}>
     <p className="form-note">Receiving stock is separate from bill payment. Account-only lines and non-catalog items cannot be received.</p>
     {eligibleLines.length ? <div className="inventory-entry-list">
-      <div className="inventory-entry-heading inventory-receipt-heading"><span>Bill item · remaining</span><span>Received</span><span>Quarantined</span></div>
+      <div className="inventory-entry-heading inventory-receipt-heading"><span>Bill item · remaining</span><span>Received</span></div>
       {eligibleLines.map((line) => {
         const lineId = Number(line.id);
-        const values = quantities[lineId] ?? { quantity: "", quarantined: "" };
         const remaining = Number(line.remaining_quantity ?? line.quantity);
         const itemName = billItemName(line, items);
         const item = items.find((candidate) => Number(candidate.id) === Number(line.item_id));
         const unit = units.find((candidate) => Number(candidate.id) === Number(item?.unit_id));
         return <div className="inventory-entry-row" key={lineId}>
           <div><strong>{itemName}</strong><small>{quantityLabel(remaining)} {value(unit ?? {}, "abbreviation")} remaining</small></div>
-          <Field label="Received"><input aria-label={`${itemName} quantity received`} type="number" min="0" max={remaining} step="0.0001" value={values.quantity} onChange={(event) => {
+          <Field label="Received"><input aria-label={`${itemName} quantity received`} type="number" min="0" max={remaining} step="0.0001" value={quantities[lineId] ?? ""} onChange={(event) => {
             setFormError("");
-            setQuantities((previous) => ({ ...previous, [lineId]: { ...values, quantity: event.target.value } }));
-          }} /></Field>
-          <Field label="Quarantined"><input aria-label={`${itemName} quarantined quantity`} type="number" min="0" max={Number(values.quantity) || undefined} step="0.0001" value={values.quarantined} onChange={(event) => {
-            setFormError("");
-            setQuantities((previous) => ({ ...previous, [lineId]: { ...values, quarantined: event.target.value } }));
+            setQuantities((previous) => ({ ...previous, [lineId]: event.target.value }));
           }} /></Field>
         </div>;
       })}

@@ -12,7 +12,6 @@ SYSTEM_ACCOUNTS = (
     ("BANK", "1010", "Bank", AccountType.ASSET),
     ("ACCOUNTS_RECEIVABLE", "1100", "Accounts Receivable", AccountType.ASSET),
     ("INVENTORY", "1200", "Inventory", AccountType.ASSET),
-    ("INVENTORY_RETURNS_CLEARING", "1210", "Supplier Returns Clearing", AccountType.ASSET),
     ("GST_INPUT", "1300", "Input GST", AccountType.ASSET),
     ("GST_OUTPUT", "2100", "Output GST", AccountType.LIABILITY),
     ("VENDOR_ADVANCES", "1400", "Vendor Advances", AccountType.ASSET),

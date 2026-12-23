@@ -603,7 +603,7 @@ export default function POSPage({ shopId, sales, returns, onRefresh }: POSPagePr
               </div>)}
               <div className="pos-no-bill-refund"><span>Cash refund · current price + GST</span><strong>{money(noBillCart.reduce((sum, item) => sum + lineSubtotal(item) + lineTax(item), 0))}</strong></div>
             </div>}
-            <div className="pos-dialog-note">No original sale is needed. The refund uses today’s item price and GST and is paid in cash. Items not marked sellable go into quarantine.</div>
+            <div className="pos-dialog-note">No original sale is needed. The refund uses today’s item price and GST and is paid in cash. Items not marked sellable are not added back to stock.</div>
             <div className="pos-dialog-actions"><button type="button" className="button button-quiet" onClick={() => setShowNoBillReturn(false)}>Cancel</button><button type="button" className="button button-primary" disabled={!noBillCart.length || working} onClick={() => void saveNoBillReturn()}>{working ? "Recording…" : "Record return"}</button></div>
           </section>
         </div>

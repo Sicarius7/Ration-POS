@@ -357,7 +357,6 @@ def _post_inventory_movement(
     source_line_id: int,
     kind: MovementKind,
     quantity_delta: Decimal,
-    quarantined_delta: Decimal,
     value_delta: Decimal = Decimal("0.00"),
     reverses_movement_id: int | None = None,
 ) -> InventoryMovement:
@@ -374,25 +373,19 @@ def _post_inventory_movement(
         ).with_for_update()
     )
     if balance is None:
-        balance = InventoryBalance(
-            shop_id=shop_id, item_id=item_id, on_hand=Decimal(0), quarantined=Decimal(0)
-        )
+        balance = InventoryBalance(shop_id=shop_id, item_id=item_id, on_hand=Decimal(0))
         session.add(balance)
         session.flush()
 
     next_on_hand = balance.on_hand + quantity_delta
-    next_quarantined = balance.quarantined + quarantined_delta
     next_stock_value = balance.stock_value + value_delta
     if (
         next_on_hand < 0
-        or next_quarantined < 0
-        or next_quarantined > next_on_hand
         or next_stock_value < 0
         or (next_on_hand == 0 and next_stock_value != 0)
     ):
         raise DomainError("Inventory movement would make the stock balance invalid", 409)
     balance.on_hand = next_on_hand
-    balance.quarantined = next_quarantined
     balance.stock_value = next_stock_value
     movement = InventoryMovement(
         shop_id=shop_id,
@@ -402,7 +395,6 @@ def _post_inventory_movement(
         source_line_id=source_line_id,
         kind=kind,
         quantity_delta=quantity_delta,
-        quarantined_delta=quarantined_delta,
         value_delta=value_delta,
         reverses_movement_id=reverses_movement_id,
     )
@@ -437,7 +429,6 @@ def list_inventory(
     result = []
     for item, unit, balance in rows:
         on_hand = balance.on_hand if balance is not None else Decimal(0)
-        quarantined = balance.quarantined if balance is not None else Decimal(0)
         stock_value = balance.stock_value if balance is not None else Decimal(0)
         result.append({
             "id": item.id,
@@ -448,8 +439,7 @@ def list_inventory(
             "unit_name": unit.name,
             "unit_abbreviation": unit.abbreviation,
             "on_hand": format(on_hand, "f"),
-            "quarantined": format(quarantined, "f"),
-            "available": format(on_hand - quarantined, "f"),
+            "available": format(on_hand, "f"),
             "stock_value": format(stock_value, "f"),
             "average_unit_cost": format(
                 (stock_value / on_hand).quantize(Decimal("0.0001"))
@@ -469,8 +459,6 @@ def set_opening_balances(
     if len(item_ids) != len(set(item_ids)):
         raise DomainError("An item may appear only once in opening stock", 422)
     for line in sorted(payload.lines, key=lambda entry: entry.item_id):
-        if line.quarantined_quantity > line.quantity:
-            raise DomainError("Quarantined quantity cannot exceed opening quantity", 422)
         item = session.scalar(
             select(Item)
             .where(
@@ -501,7 +489,6 @@ def set_opening_balances(
             source_line_id=line.item_id,
             kind=MovementKind.ADJUSTMENT,
             quantity_delta=line.quantity,
-            quarantined_delta=line.quarantined_quantity,
             value_delta=money(line.quantity * line.unit_cost),
         )
         value_amount = money(line.quantity * line.unit_cost)
@@ -634,7 +621,6 @@ def receive_bill_inventory(
             quantity_received=line.quantity_received,
             unit_cost=receipt_values[line.bill_item_id][0],
             value_amount=receipt_values[line.bill_item_id][1],
-            quarantined_quantity=line.quarantined_quantity,
         )
         for line in payload.lines
     ]
@@ -650,7 +636,6 @@ def receive_bill_inventory(
             source_line_id=line.id,
             kind=MovementKind.RECEIPT,
             quantity_delta=line.quantity_received,
-            quarantined_delta=line.quarantined_quantity,
             value_delta=line.value_amount,
         )
     inventory_value = sum(
@@ -700,19 +685,6 @@ def void_bill_inventory_receipt(
         raise DomainError("Inventory receipt not found", 404)
     if receipt.voided_at is not None:
         raise DomainError("Inventory receipt is already voided", 409)
-    linked_return = session.scalar(
-        select(InventoryAction.id).where(
-            InventoryAction.shop_id == shop_id,
-            InventoryAction.bill_id == receipt.bill_id,
-            InventoryAction.action_type == InventoryActionType.SUPPLIER_RETURN,
-            InventoryAction.voided_at.is_(None),
-        ).limit(1)
-    )
-    if linked_return is not None:
-        raise DomainError(
-            "Void supplier returns linked to this bill before voiding its inventory receipts",
-            409,
-        )
     movements = session.scalars(
         select(InventoryMovement).where(
             InventoryMovement.shop_id == shop_id,
@@ -733,7 +705,6 @@ def void_bill_inventory_receipt(
             source_line_id=movement.source_line_id,
             kind=MovementKind.REVERSAL,
             quantity_delta=-movement.quantity_delta,
-            quarantined_delta=-movement.quarantined_delta,
             value_delta=-movement.value_delta,
             reverses_movement_id=movement.id,
         )
@@ -774,92 +745,12 @@ def create_inventory_action(
     session: Session, shop_id: int, payload: InventoryActionInput
 ) -> InventoryAction:
     require_shop(session, shop_id)
-    if payload.vendor_id is not None:
-        vendor = session.scalar(
-            select(Vendor).where(
-                Vendor.shop_id == shop_id,
-                Vendor.id == payload.vendor_id,
-                Vendor.deleted_at.is_(None),
-            )
-        )
-        if vendor is None:
-            raise DomainError("Supplier not found in this shop", 404)
-    bill: Bill | None = None
-    if payload.bill_id is not None:
-        bill = session.scalar(
-            select(Bill)
-            .where(Bill.shop_id == shop_id, Bill.id == payload.bill_id)
-            .with_for_update()
-        )
-        if bill is None:
-            raise DomainError("Bill not found in this shop", 404)
-        if bill.vendor_id != payload.vendor_id:
-            raise DomainError("Return bill must belong to the selected supplier", 422)
-        if bill.status in (BillStatus.DRAFT, BillStatus.VOID):
-            raise DomainError("Only a posted bill can be linked to a supplier return", 409)
-    if payload.action_type == InventoryActionType.SUPPLIER_RETURN and bill is not None:
-        bill_received = dict(
-            session.execute(
-                select(
-                    BillItem.item_id,
-                    func.coalesce(func.sum(BillInventoryReceiptItem.quantity_received), 0),
-                )
-                .join(
-                    BillInventoryReceiptItem,
-                    (BillInventoryReceiptItem.shop_id == BillItem.shop_id)
-                    & (BillInventoryReceiptItem.bill_item_id == BillItem.id),
-                )
-                .join(
-                    BillInventoryReceipt,
-                    (BillInventoryReceipt.shop_id == BillInventoryReceiptItem.shop_id)
-                    & (BillInventoryReceipt.id == BillInventoryReceiptItem.receipt_id),
-                )
-                .where(
-                    BillItem.shop_id == shop_id,
-                    BillItem.bill_id == bill.id,
-                    BillInventoryReceipt.voided_at.is_(None),
-                )
-                .group_by(BillItem.item_id)
-            ).all()
-        )
-        previously_returned = dict(
-            session.execute(
-                select(
-                    InventoryActionItem.item_id,
-                    func.coalesce(func.sum(InventoryActionItem.quantity), 0),
-                )
-                .join(
-                    InventoryAction,
-                    (InventoryAction.shop_id == InventoryActionItem.shop_id)
-                    & (InventoryAction.id == InventoryActionItem.action_id),
-                )
-                .where(
-                    InventoryAction.shop_id == shop_id,
-                    InventoryAction.bill_id == bill.id,
-                    InventoryAction.action_type == InventoryActionType.SUPPLIER_RETURN,
-                    InventoryAction.voided_at.is_(None),
-                )
-                .group_by(InventoryActionItem.item_id)
-            ).all()
-        )
-        for line in payload.lines:
-            remaining_from_bill = (
-                bill_received.get(line.item_id, Decimal(0))
-                - previously_returned.get(line.item_id, Decimal(0))
-            )
-            if line.quantity > remaining_from_bill:
-                raise DomainError(
-                    "Return quantity exceeds the received quantity from this bill", 409
-                )
-
     action = InventoryAction(
         shop_id=shop_id,
         action_number=next_document_number(session, shop_id, "STOCK_ACTION"),
         action_type=payload.action_type,
         action_date=payload.action_date,
         reason=payload.reason,
-        vendor_id=payload.vendor_id,
-        bill_id=payload.bill_id,
     )
     session.add(action)
     session.flush()
@@ -888,42 +779,25 @@ def create_inventory_action(
             .with_for_update()
         )
         on_hand = balance.on_hand if balance is not None else Decimal("0.0000")
-        quarantined = balance.quarantined if balance is not None else Decimal("0.0000")
         stock_value = balance.stock_value if balance is not None else Decimal("0.00")
 
         quantity_delta = Decimal("0.0000")
-        quarantined_delta = Decimal("0.0000")
         unit_cost = Decimal("0.0000")
         value_amount = Decimal("0.00")
         if payload.action_type == InventoryActionType.MANUAL_RECEIPT:
             unit_cost = line.unit_cost or Decimal("0.0000")
             value_amount = money(line.quantity * unit_cost)
             quantity_delta = line.quantity
-            quarantined_delta = line.quarantined_quantity
             purchase_account_id = item.purchase_account_id or _system_account(
                 session, shop_id, "PURCHASES"
             ).id
             manual_value_by_account[purchase_account_id] += value_amount
-        elif payload.action_type == InventoryActionType.QUARANTINE:
-            quarantined_delta = line.quantity
-        elif payload.action_type == InventoryActionType.RELEASE:
-            quarantined_delta = -line.quantity
-        elif payload.action_type in (
-            InventoryActionType.SUPPLIER_RETURN,
-            InventoryActionType.WRITE_OFF,
-        ):
+        elif payload.action_type == InventoryActionType.WRITE_OFF:
             if line.quantity > on_hand:
                 raise DomainError("Stock action quantity exceeds on-hand stock", 409)
-            available = on_hand - quarantined
-            source_quantity = quarantined if line.from_quarantine else available
-            if line.quantity > source_quantity:
-                source_label = "quarantined" if line.from_quarantine else "available"
-                raise DomainError(f"Stock action quantity exceeds {source_label} stock", 409)
             if on_hand <= 0:
                 raise DomainError("No stock is available for this action", 409)
             quantity_delta = -line.quantity
-            if line.from_quarantine:
-                quarantined_delta = -line.quantity
             value_amount = (
                 stock_value
                 if line.quantity == on_hand
@@ -937,8 +811,6 @@ def create_inventory_action(
             action_id=action.id,
             item_id=item.id,
             quantity=line.quantity,
-            quarantined_quantity=line.quarantined_quantity,
-            from_quarantine=line.from_quarantine,
             unit_cost=unit_cost,
             value_amount=value_amount,
         )
@@ -954,15 +826,10 @@ def create_inventory_action(
             source_line_id=action_item.id,
             kind=MovementKind.ADJUSTMENT,
             quantity_delta=quantity_delta,
-            quarantined_delta=quarantined_delta,
             value_delta=(
                 value_amount
                 if payload.action_type == InventoryActionType.MANUAL_RECEIPT
-                else -value_amount
-                if payload.action_type in (
-                    InventoryActionType.SUPPLIER_RETURN,
-                    InventoryActionType.WRITE_OFF,
-                )
+                else -value_amount if payload.action_type == InventoryActionType.WRITE_OFF
                 else Decimal("0.00")
             ),
         )
@@ -996,21 +863,6 @@ def create_inventory_action(
                     account_id=inventory_account_id,
                     credit=total_value,
                     memo="Write off inventory",
-                ),
-            ]
-        elif payload.action_type == InventoryActionType.SUPPLIER_RETURN:
-            journal_lines = [
-                PostingLine(
-                    account_id=_system_account(
-                        session, shop_id, "INVENTORY_RETURNS_CLEARING"
-                    ).id,
-                    debit=total_value,
-                    memo="Supplier return awaiting vendor credit",
-                ),
-                PostingLine(
-                    account_id=inventory_account_id,
-                    credit=total_value,
-                    memo="Return stock to supplier",
                 ),
             ]
         else:
@@ -1064,7 +916,6 @@ def void_inventory_action(
             source_line_id=movement.source_line_id,
             kind=MovementKind.REVERSAL,
             quantity_delta=-movement.quantity_delta,
-            quarantined_delta=-movement.quarantined_delta,
             value_delta=-movement.value_delta,
             reverses_movement_id=movement.id,
         )

@@ -95,7 +95,6 @@ def list_pos_items(
     result = []
     for item, unit, balance in session.execute(statement.limit(limit)).all():
         on_hand = balance.on_hand if balance is not None else Decimal(0)
-        quarantined = balance.quarantined if balance is not None else Decimal(0)
         result.append(
             {
                 "id": item.id,
@@ -106,7 +105,7 @@ def list_pos_items(
                 "selling_price": format(item.selling_price or Decimal(0), "f"),
                 "gst_rate_percent": format(item.gst_rate_percent, "f"),
                 "unit_abbreviation": unit.abbreviation,
-                "available": format(on_hand - quarantined, "f"),
+                "available": format(on_hand, "f"),
             }
         )
     return result
@@ -336,9 +335,7 @@ def complete_pos_sale(
             .with_for_update()
         )
         on_hand = balance.on_hand if balance is not None else Decimal(0)
-        quarantined = balance.quarantined if balance is not None else Decimal(0)
-        available = on_hand - quarantined
-        if line.quantity > available:
+        if line.quantity > on_hand:
             item = session.get(Item, line.item_id)
             raise DomainError(
                 f"Not enough available stock for {item.name if item else 'an item'}", 409
@@ -368,7 +365,6 @@ def complete_pos_sale(
             source_line_id=line.id,
             kind=MovementKind.ADJUSTMENT,
             quantity_delta=-line.quantity,
-            quarantined_delta=Decimal("0"),
             value_delta=-value_amount,
         )
 
@@ -567,7 +563,8 @@ def create_pos_return(
         line_amount = money(cumulative_amount - previous_amount)
         tax_amount = money(cumulative_tax - previous_tax)
         unit_cost = sale_item.unit_cost
-        inventory_value += money(unit_cost * requested.quantity)
+        if requested.restock:
+            inventory_value += money(unit_cost * requested.quantity)
         total += line_amount + tax_amount
         item_rows.append(
             {
@@ -652,21 +649,19 @@ def _post_pos_return(
     for value, return_item in zip(item_rows, return_item_records):
         return_lines_by_account[value["sales_account_id"]] += value["line_amount"]
         total_tax += value["tax_amount"]
-        inventory_value += money(value["unit_cost"] * value["quantity"])
-        _post_inventory_movement(
-            session,
-            shop_id=shop_id,
-            item_id=value["item_id"],
-            source_type="POS_RETURN",
-            source_id=record.id,
-            source_line_id=return_item.id,
-            kind=MovementKind.ADJUSTMENT,
-            quantity_delta=value["quantity"],
-            quarantined_delta=(
-                Decimal("0") if value["restock"] else value["quantity"]
-            ),
-            value_delta=money(value["unit_cost"] * value["quantity"]),
-        )
+        if value["restock"]:
+            inventory_value += money(value["unit_cost"] * value["quantity"])
+            _post_inventory_movement(
+                session,
+                shop_id=shop_id,
+                item_id=value["item_id"],
+                source_type="POS_RETURN",
+                source_id=record.id,
+                source_line_id=return_item.id,
+                kind=MovementKind.ADJUSTMENT,
+                quantity_delta=value["quantity"],
+                value_delta=money(value["unit_cost"] * value["quantity"]),
+            )
 
     journal_lines = [
         PostingLine(account_id=account_id, debit=amount, memo="POS sales return")

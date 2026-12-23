@@ -73,7 +73,6 @@ def _sale_response(session: Session, sale: POSSale) -> dict:
             Item.is_returnable,
             Unit.abbreviation,
             InventoryBalance.on_hand,
-            InventoryBalance.quarantined,
         )
         .join(Item, (Item.shop_id == POSSaleItem.shop_id) & (Item.id == POSSaleItem.item_id))
         .join(Unit, (Unit.shop_id == Item.shop_id) & (Unit.id == Item.unit_id))
@@ -104,10 +103,10 @@ def _sale_response(session: Session, sale: POSSale) -> dict:
             "sku": sku,
             "is_returnable": is_returnable,
             "unit_abbreviation": unit,
-            "available": format((on_hand or 0) - (quarantined or 0), "f"),
+            "available": format(on_hand or 0, "f"),
             "returned_quantity": format(returned.get(line.id, 0), "f"),
         }
-        for line, name, sku, is_returnable, unit, on_hand, quarantined in lines
+        for line, name, sku, is_returnable, unit, on_hand in lines
     ]
     result["payments"] = [
         model_dict(payment)

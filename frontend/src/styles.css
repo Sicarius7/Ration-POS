@@ -325,7 +325,7 @@ th:last-child, td:last-child { padding-right: 17px; }
 .inventory-entry-row .form-field { gap: 4px; }
 .inventory-entry-row .form-field > span { font-size: 8px; }
 .inventory-entry-row .form-field input { height: 32px; }
-.inventory-opening-heading, .inventory-opening-row { grid-template-columns: minmax(0, 1.4fr) repeat(3, minmax(95px, .8fr)); }
+.inventory-opening-heading, .inventory-opening-row { grid-template-columns: minmax(0, 1.4fr) repeat(2, minmax(95px, .8fr)); }
 .stock-actions-panel { margin-bottom: 13px; }
 .stock-action-buttons { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 17px 16px; }
 .stock-history-panel { margin-top: 13px; }
@@ -338,8 +338,6 @@ th:last-child, td:last-child { padding-right: 17px; }
 .stock-action-line .form-field { gap: 4px; }
 .stock-action-line .form-field > span { font-size: 8px; }
 .stock-action-line .form-field input, .stock-action-line .form-field select { height: 34px; font-size: 9px; }
-.stock-quarantine-toggle { display: flex; align-items: center; gap: 6px; min-height: 34px; color: #68746b; font-size: 8px; white-space: nowrap; }
-.stock-quarantine-toggle input { accent-color: #376d53; }
 .stock-line-remove { margin-bottom: 2px; }
 .stock-add-line { margin-top: 10px; }
 .modal-card:has(.stock-action-line-list) { width: min(940px, 100%); }

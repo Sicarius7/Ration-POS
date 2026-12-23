@@ -146,9 +146,6 @@ class MovementKind(StrEnum):
 
 class InventoryActionType(StrEnum):
     MANUAL_RECEIPT = "MANUAL_RECEIPT"
-    QUARANTINE = "QUARANTINE"
-    RELEASE = "RELEASE"
-    SUPPLIER_RETURN = "SUPPLIER_RETURN"
     WRITE_OFF = "WRITE_OFF"
 
 
@@ -641,18 +638,11 @@ class InventoryBalance(Base):
         ForeignKeyConstraint(["shop_id", "item_id"], ["items.shop_id", "items.id"]),
         CheckConstraint("on_hand >= 0", name="ck_inventory_on_hand_nonnegative"),
         CheckConstraint("stock_value >= 0", name="ck_inventory_stock_value_nonnegative"),
-        CheckConstraint(
-            "quarantined >= 0 AND quarantined <= on_hand",
-            name="ck_inventory_quarantine_within_on_hand",
-        ),
     )
     id: Mapped[int] = mapped_column(primary_key=True)
     shop_id: Mapped[int] = mapped_column(ForeignKey("shop_details.id"), nullable=False)
     item_id: Mapped[int] = mapped_column(Integer, nullable=False)
     on_hand: Mapped[Decimal] = mapped_column(
-        Numeric(18, 4), nullable=False, default=0, server_default=text("0")
-    )
-    quarantined: Mapped[Decimal] = mapped_column(
         Numeric(18, 4), nullable=False, default=0, server_default=text("0")
     )
     stock_value: Mapped[Decimal] = mapped_column(
@@ -680,9 +670,6 @@ class InventoryMovement(Base):
     source_line_id: Mapped[int] = mapped_column(Integer, nullable=False)
     kind: Mapped[MovementKind] = mapped_column(enum_column(MovementKind, "movement_kind"))
     quantity_delta: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
-    quarantined_delta: Mapped[Decimal] = mapped_column(
-        Numeric(18, 4), nullable=False, default=0, server_default=text("0")
-    )
     value_delta: Mapped[Decimal] = mapped_column(
         Numeric(18, 2), nullable=False, default=0, server_default=text("0")
     )
@@ -800,10 +787,6 @@ class BillInventoryReceiptItem(ShopScoped, Base):
         ForeignKeyConstraint(["shop_id", "bill_item_id"], ["bill_items.shop_id", "bill_items.id"]),
         ForeignKeyConstraint(["shop_id", "item_id"], ["items.shop_id", "items.id"]),
         CheckConstraint("quantity_received > 0", name="ck_bill_inventory_received_positive"),
-        CheckConstraint(
-            "quarantined_quantity >= 0 AND quarantined_quantity <= quantity_received",
-            name="ck_bill_inventory_quarantine_within_received",
-        ),
         Index("ix_bill_inventory_receipt_items_shop_bill_item", "shop_id", "bill_item_id"),
     )
     receipt_id: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -816,18 +799,11 @@ class BillInventoryReceiptItem(ShopScoped, Base):
     value_amount: Mapped[Decimal] = mapped_column(
         Numeric(18, 2), nullable=False, default=0, server_default=text("0")
     )
-    quarantined_quantity: Mapped[Decimal] = mapped_column(
-        Numeric(18, 4), nullable=False, default=0, server_default=text("0")
-    )
-
-
 class InventoryAction(ShopScoped, Base):
     __tablename__ = "inventory_actions"
     __table_args__ = (
         UniqueConstraint("shop_id", "id"),
         UniqueConstraint("shop_id", "action_number"),
-        ForeignKeyConstraint(["shop_id", "vendor_id"], ["vendors.shop_id", "vendors.id"]),
-        ForeignKeyConstraint(["shop_id", "bill_id"], ["bills.shop_id", "bills.id"]),
         ForeignKeyConstraint(
             ["shop_id", "offset_account_id"], ["accounts.shop_id", "accounts.id"]
         ),
@@ -842,8 +818,6 @@ class InventoryAction(ShopScoped, Base):
     )
     action_date: Mapped[date] = mapped_column(Date, nullable=False)
     reason: Mapped[str | None] = mapped_column(String(250))
-    vendor_id: Mapped[int | None] = mapped_column(Integer)
-    bill_id: Mapped[int | None] = mapped_column(Integer)
     offset_account_id: Mapped[int | None] = mapped_column(Integer)
     journal_entry_id: Mapped[int | None] = mapped_column(Integer)
     voided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -859,22 +833,12 @@ class InventoryActionItem(ShopScoped, Base):
         ),
         ForeignKeyConstraint(["shop_id", "item_id"], ["items.shop_id", "items.id"]),
         CheckConstraint("quantity > 0", name="ck_inventory_action_quantity_positive"),
-        CheckConstraint(
-            "quarantined_quantity >= 0 AND quarantined_quantity <= quantity",
-            name="ck_inventory_action_quarantine_within_quantity",
-        ),
         CheckConstraint("unit_cost >= 0 AND value_amount >= 0", name="ck_inventory_action_costs_nonnegative"),
         Index("ix_inventory_action_items_shop_item", "shop_id", "item_id"),
     )
     action_id: Mapped[int] = mapped_column(Integer, nullable=False)
     item_id: Mapped[int] = mapped_column(Integer, nullable=False)
     quantity: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
-    quarantined_quantity: Mapped[Decimal] = mapped_column(
-        Numeric(18, 4), nullable=False, default=0, server_default=text("0")
-    )
-    from_quarantine: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, default=False, server_default=text("false")
-    )
     unit_cost: Mapped[Decimal] = mapped_column(
         Numeric(18, 4), nullable=False, default=0, server_default=text("0")
     )

@@ -168,9 +168,8 @@ def test_pos_mixed_payment_and_repeat_partial_returns_update_stock_and_ledger(cl
                 InventoryBalance.item_id == context["item_id"],
             )
         )
-        assert balance.on_hand == Decimal("10.0000")
-        assert balance.quarantined == Decimal("1.0000")
-        assert balance.stock_value == Decimal("40.00")
+        assert balance.on_hand == Decimal("9.0000")
+        assert balance.stock_value == Decimal("36.00")
         saved_sale = db.get(POSSale, sale["id"])
         assert saved_sale.balance_due == Decimal("0.00")
         assert db.scalar(
@@ -283,9 +282,8 @@ def test_pos_accepts_return_without_receipt_at_current_price(client):
                 POSReturnItem.return_id == result["id"],
             )
         )
-        assert balance.on_hand == Decimal("12.0000")
-        assert balance.quarantined == Decimal("2.0000")
-        assert balance.stock_value == Decimal("48.00")
+        assert balance.on_hand == Decimal("10.0000")
+        assert balance.stock_value == Decimal("40.00")
         assert line.sale_item_id is None
         assert line.reason == "Expired"
     finally:

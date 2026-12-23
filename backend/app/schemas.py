@@ -316,15 +316,7 @@ class VendorCreditInput(APIModel):
 class InventoryOpeningLineInput(APIModel):
     item_id: int
     quantity: Decimal = Field(gt=0, max_digits=18, decimal_places=4)
-    quarantined_quantity: Decimal = Field(default=Decimal(0), ge=0, max_digits=18, decimal_places=4)
     unit_cost: Decimal = Field(ge=0, max_digits=18, decimal_places=4)
-
-    @model_validator(mode="after")
-    def validate_quarantine(self) -> InventoryOpeningLineInput:
-        if self.quarantined_quantity > self.quantity:
-            raise ValueError("quarantined_quantity cannot exceed quantity")
-        return self
-
 
 class InventoryOpeningInput(APIModel):
     lines: list[InventoryOpeningLineInput] = Field(min_length=1)
@@ -340,13 +332,6 @@ class InventoryOpeningInput(APIModel):
 class BillInventoryReceiptLineInput(APIModel):
     bill_item_id: int
     quantity_received: Decimal = Field(gt=0, max_digits=18, decimal_places=4)
-    quarantined_quantity: Decimal = Field(default=Decimal(0), ge=0, max_digits=18, decimal_places=4)
-
-    @model_validator(mode="after")
-    def validate_quarantine(self) -> BillInventoryReceiptLineInput:
-        if self.quarantined_quantity > self.quantity_received:
-            raise ValueError("quarantined_quantity cannot exceed quantity_received")
-        return self
 
 
 class BillInventoryReceiptInput(APIModel):
@@ -364,23 +349,12 @@ class BillInventoryReceiptInput(APIModel):
 class InventoryActionLineInput(APIModel):
     item_id: int
     quantity: Decimal = Field(gt=0, max_digits=18, decimal_places=4)
-    quarantined_quantity: Decimal = Field(default=Decimal(0), ge=0, max_digits=18, decimal_places=4)
-    from_quarantine: bool = False
     unit_cost: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=4)
-
-    @model_validator(mode="after")
-    def validate_quarantine(self) -> InventoryActionLineInput:
-        if self.quarantined_quantity > self.quantity:
-            raise ValueError("quarantined_quantity cannot exceed quantity")
-        return self
-
 
 class InventoryActionInput(APIModel):
     action_type: InventoryActionType
     action_date: date
     reason: str | None = Field(default=None, max_length=250)
-    vendor_id: int | None = None
-    bill_id: int | None = None
     lines: list[InventoryActionLineInput] = Field(min_length=1)
 
     @field_validator("reason")
@@ -397,34 +371,10 @@ class InventoryActionInput(APIModel):
         if self.action_type == InventoryActionType.MANUAL_RECEIPT:
             if any(line.unit_cost is None for line in self.lines):
                 raise ValueError("Manual stock additions require a unit cost for each item")
-        if self.action_type == InventoryActionType.SUPPLIER_RETURN and self.vendor_id is None:
-            raise ValueError("Supplier returns require a vendor")
-        if self.action_type != InventoryActionType.SUPPLIER_RETURN and self.vendor_id is not None:
-            raise ValueError("A vendor is only used for supplier returns")
-        if self.action_type != InventoryActionType.SUPPLIER_RETURN and self.bill_id is not None:
-            raise ValueError("A bill can only be linked to a supplier return")
-        if self.action_type == InventoryActionType.QUARANTINE and any(
-            line.from_quarantine for line in self.lines
-        ):
-            raise ValueError("Quarantine actions must move available stock into quarantine")
-        if self.action_type == InventoryActionType.RELEASE and any(
-            not line.from_quarantine for line in self.lines
-        ):
-            raise ValueError("Release actions must move quarantined stock into available stock")
-        if self.action_type != InventoryActionType.MANUAL_RECEIPT and any(
-            line.quarantined_quantity for line in self.lines
-        ):
-            raise ValueError("Quarantined quantity is only used for manual stock additions")
         if self.action_type != InventoryActionType.MANUAL_RECEIPT and any(
             line.unit_cost is not None for line in self.lines
         ):
             raise ValueError("Unit cost is only used for manual stock additions")
-        if self.action_type not in (
-            InventoryActionType.SUPPLIER_RETURN,
-            InventoryActionType.RELEASE,
-            InventoryActionType.WRITE_OFF,
-        ) and any(line.from_quarantine for line in self.lines):
-            raise ValueError("from_quarantine is only used for returns and write-offs")
         return self
 
 
