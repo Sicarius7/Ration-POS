@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 
 from app.models import Account, AccountType, ShopDetails
 from app.services.common import DomainError
+from app.services.units import seed_predefined_units
 
 SYSTEM_ACCOUNTS = (
     ("ACCOUNTS_PAYABLE", "2000", "Accounts Payable", AccountType.LIABILITY),
@@ -28,6 +29,7 @@ def create_shop_with_accounts(session: Session, values: dict) -> ShopDetails:
     shop = ShopDetails(**values)
     session.add(shop)
     session.flush()
+    seed_predefined_units(session, shop.id)
     session.add_all(
         [
             Account(

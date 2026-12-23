@@ -103,11 +103,6 @@ class InlineManufacturer(APIModel):
     name: str = Field(min_length=1, max_length=160)
 
 
-class InlineUnit(APIModel):
-    name: str = Field(min_length=1, max_length=80)
-    abbreviation: str = Field(min_length=1, max_length=16)
-
-
 class ItemInput(APIModel):
     name: str = Field(min_length=1, max_length=200)
     category_id: int | None = None
@@ -121,7 +116,10 @@ class ItemInput(APIModel):
     weight_kg: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=2)
     item_type: ItemType = ItemType.SINGLE_ITEM
     unit_id: int | None = None
-    unit_new: InlineUnit | None = None
+    purchase_unit_id: int | None = None
+    purchase_conversion_factor: Decimal = Field(
+        default=Decimal("1"), gt=0, max_digits=18, decimal_places=4
+    )
     sku: str | None = Field(default=None, max_length=80)
     gst_rate_percent: Decimal = Field(default=Decimal("18"), ge=0, le=100, max_digits=7, decimal_places=2)
     identifiers: list[str] = Field(default_factory=list, max_length=100)
@@ -139,8 +137,8 @@ class ItemInput(APIModel):
 
     @model_validator(mode="after")
     def validate_item(self) -> ItemInput:
-        if (self.unit_id is None) == (self.unit_new is None):
-            raise ValueError("Provide exactly one of unit_id or unit_new")
+        if self.unit_id is None:
+            raise ValueError("A predefined stock unit is required")
         if self.brand_id is not None and self.brand_new is not None:
             raise ValueError("Provide either brand_id or brand_new, not both")
         if self.manufacturer_id is not None and self.manufacturer_new is not None:

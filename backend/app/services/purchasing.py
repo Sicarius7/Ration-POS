@@ -167,6 +167,15 @@ def _calculate_po(session: Session, shop_id: int, payload: PurchaseOrderInput) -
 def _set_po_lines(
     session: Session, shop_id: int, po: PurchaseOrder, payload: PurchaseOrderInput, calculation: dict
 ) -> None:
+    items = {
+        item.id: item
+        for item in session.scalars(
+            select(Item).where(
+                Item.shop_id == shop_id,
+                Item.id.in_([line.item_id for line in payload.lines]),
+            )
+        ).all()
+    }
     session.execute(
         delete(PurchaseOrderItem).where(
             PurchaseOrderItem.shop_id == shop_id,
@@ -180,6 +189,8 @@ def _set_po_lines(
                 shop_id=shop_id,
                 purchase_order_id=po.id,
                 item_id=line.item_id,
+                purchase_unit_id=items[line.item_id].purchase_unit_id,
+                purchase_conversion_factor=items[line.item_id].purchase_conversion_factor,
                 account_id=line.account_id,
                 quantity=line.quantity,
                 rate=line.rate,

@@ -43,12 +43,8 @@ def _create_shop_vendor_item(client):
     cash_account_id = next(
         account["id"] for account in accounts if account["system_key"] == "CASH"
     )
-    response = client.post(
-        f"/api/v1/shops/{shop_id}/masters/units",
-        json={"name": "Piece", "abbreviation": "pc"},
-    )
-    assert response.status_code == 201, response.text
-    unit_id = response.json()["id"]
+    units = client.get(f"/api/v1/shops/{shop_id}/masters/units").json()
+    unit_id = next(unit["id"] for unit in units if unit["abbreviation"] == "pc")
     response = client.post(
         f"/api/v1/shops/{shop_id}/addresses",
         json={
@@ -363,6 +359,102 @@ def test_bill_inventory_receipt_tracks_partial_receipts_and_reverses_on_bill_voi
     stock_after_void = client.get(f"{base}/inventory").json()[0]
     assert Decimal(stock_after_void["on_hand"]) == Decimal("12.0000")
     assert Decimal(stock_after_void["stock_value"]) == Decimal("60.00")
+
+
+def test_bill_purchase_packs_convert_to_stock_unit_and_pos_sells_fractional_quantity(client):
+    context = _create_shop_vendor_item(client)
+    base = f"/api/v1/shops/{context['shop_id']}"
+    units = client.get(f"{base}/masters/units").json()
+    stock_unit_id = next(unit["id"] for unit in units if unit["abbreviation"] == "kg")
+    purchase_unit_id = next(unit["id"] for unit in units if unit["abbreviation"] == "bag")
+    accounts = client.get(f"{base}/masters/accounts").json()
+    sales_account_id = next(account["id"] for account in accounts if account["system_key"] == "SALES")
+    item = client.post(
+        f"{base}/items",
+        json={
+            "name": "Loose rice",
+            "unit_id": stock_unit_id,
+            "purchase_unit_id": purchase_unit_id,
+            "purchase_conversion_factor": "25",
+            "purchase_info_enabled": True,
+            "cost_price": "250",
+            "purchase_account_id": context["purchase_account_id"],
+            "sales_info_enabled": True,
+            "selling_price": "15",
+            "sales_account_id": sales_account_id,
+        },
+    )
+    assert item.status_code == 201, item.text
+    item_id = item.json()["id"]
+    bill = client.post(
+        f"{base}/bills",
+        json={
+            "vendor_id": context["vendor_id"],
+            "delivery_address_id": context["address_id"],
+            "bill_date": "2026-12-05",
+            "tax_level": "ITEM",
+            "lines": [{
+                "item_id": item_id,
+                "account_id": context["purchase_account_id"],
+                "quantity": "10",
+                "rate": "250",
+            }],
+        },
+    )
+    assert bill.status_code == 201, bill.text
+    bill_id = bill.json()["id"]
+    opened = client.post(f"{base}/bills/{bill_id}/open")
+    assert opened.status_code == 200, opened.text
+    bill_line = opened.json()["lines"][0]
+    assert bill_line["purchase_unit_id"] == purchase_unit_id
+    assert Decimal(bill_line["purchase_conversion_factor"]) == Decimal("25.0000")
+    receipt = client.post(
+        f"{base}/bills/{bill_id}/inventory-receipts",
+        json={
+            "receipt_date": "2026-12-05",
+            "lines": [{
+                "bill_item_id": bill_line["id"],
+                "quantity_received": "10",
+            }],
+        },
+    )
+    assert receipt.status_code == 201, receipt.text
+    stock = next(row for row in client.get(f"{base}/inventory").json() if row["item_id"] == item_id)
+    assert Decimal(stock["on_hand"]) == Decimal("250.0000")
+    assert Decimal(stock["stock_value"]) == Decimal("2500.00")
+
+    sale = client.post(
+        f"{base}/pos/sales",
+        json={
+            "sale_date": "2026-12-05",
+            "lines": [{"item_id": item_id, "quantity": "1.25"}],
+        },
+    )
+    assert sale.status_code == 201, sale.text
+    completed = client.post(
+        f"{base}/pos/sales/{sale.json()['id']}/complete", json={"payments": []}
+    )
+    assert completed.status_code == 200, completed.text
+    assert Decimal(completed.json()["lines"][0]["quantity"]) == Decimal("1.2500")
+    stock_after_sale = next(
+        row for row in client.get(f"{base}/inventory").json() if row["item_id"] == item_id
+    )
+    assert Decimal(stock_after_sale["on_hand"]) == Decimal("248.7500")
+
+
+def test_units_are_predefined_and_cannot_be_customized(client):
+    shop = client.post("/api/v1/shops", json={"shop_name": "Fixed Units Shop"})
+    assert shop.status_code == 201, shop.text
+    shop_id = shop.json()["id"]
+    units = client.get(f"/api/v1/shops/{shop_id}/masters/units").json()
+    assert {unit["abbreviation"] for unit in units if unit["is_predefined"]} >= {
+        "pc", "kg", "m", "bag", "roll"
+    }
+    response = client.post(
+        f"/api/v1/shops/{shop_id}/masters/units",
+        json={"name": "Sack", "abbreviation": "sack"},
+    )
+    assert response.status_code == 409
 
 
 def test_stock_actions_cover_manual_add_stock_decrease_and_reversal(client):
@@ -750,14 +842,11 @@ def test_items_reject_negative_dimensions_and_duplicate_sku(client):
     purchase_account_id = next(
         account["id"] for account in accounts if account["system_key"] == "PURCHASES"
     )
-    unit_response = client.post(
-        f"/api/v1/shops/{shop_id}/masters/units",
-        json={"name": "Box", "abbreviation": "bx"},
-    )
-    assert unit_response.status_code == 201
+    units = client.get(f"/api/v1/shops/{shop_id}/masters/units").json()
+    unit_response = next(unit for unit in units if unit["abbreviation"] == "box")
     item = {
         "name": "Rice duplicate",
-        "unit_id": unit_response.json()["id"],
+        "unit_id": unit_response["id"],
         "sku": "rice-001",
         "length_cm": "-1",
         "purchase_info_enabled": True,

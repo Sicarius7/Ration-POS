@@ -17,6 +17,7 @@ from app.models import (
     DiscountScope,
     JournalEntry,
     JournalKind,
+    Item,
     PaymentMade,
     PaymentStatus,
     PurchaseOrder,
@@ -257,6 +258,34 @@ def _guard_overbilling(
 def _set_bill_lines(
     session: Session, shop_id: int, bill: Bill, payload: BillInput, calculation: dict
 ) -> None:
+    item_ids = {line.item_id for line in payload.lines if line.item_id is not None}
+    purchase_units = {}
+    if payload.purchase_order_id is not None:
+        po_items = session.scalars(
+            select(PurchaseOrderItem).where(
+                PurchaseOrderItem.shop_id == shop_id,
+                PurchaseOrderItem.purchase_order_id == payload.purchase_order_id,
+                PurchaseOrderItem.item_id.in_(item_ids),
+            )
+        ).all()
+        for po_item in po_items:
+            snapshot = (po_item.purchase_unit_id, po_item.purchase_conversion_factor)
+            previous = purchase_units.setdefault(po_item.item_id, snapshot)
+            if previous != snapshot:
+                raise DomainError(
+                    "A purchase order has inconsistent purchase units for an item", 409
+                )
+        if item_ids - purchase_units.keys():
+            raise DomainError("Bill items must belong to the selected purchase order", 409)
+    else:
+        items = session.scalars(
+            select(Item).where(Item.shop_id == shop_id, Item.id.in_(item_ids))
+        ).all()
+        purchase_units = {
+            item.id: (item.purchase_unit_id, item.purchase_conversion_factor)
+            for item in items
+        }
+
     session.execute(
         delete(BillItem).where(BillItem.shop_id == shop_id, BillItem.bill_id == bill.id)
     )
@@ -267,6 +296,12 @@ def _set_bill_lines(
                 shop_id=shop_id,
                 bill_id=bill.id,
                 item_id=line.item_id,
+                purchase_unit_id=(
+                    purchase_units[line.item_id][0] if line.item_id is not None else None
+                ),
+                purchase_conversion_factor=(
+                    purchase_units[line.item_id][1] if line.item_id is not None else 1
+                ),
                 account_id=line.account_id,
                 quantity=line.quantity,
                 rate=line.rate,
@@ -832,6 +867,13 @@ def _credit_calculation(session: Session, shop_id: int, payload: VendorCreditInp
 def _set_credit_lines(
     session: Session, shop_id: int, credit: VendorCredit, payload: VendorCreditInput, calculation: dict
 ) -> None:
+    item_ids = {line.item_id for line in payload.lines if line.item_id is not None}
+    items = {
+        item.id: item
+        for item in session.scalars(
+            select(Item).where(Item.shop_id == shop_id, Item.id.in_(item_ids))
+        ).all()
+    }
     session.execute(
         delete(VendorCreditItem).where(
             VendorCreditItem.shop_id == shop_id,
@@ -845,6 +887,13 @@ def _set_credit_lines(
                 shop_id=shop_id,
                 vendor_credit_id=credit.id,
                 item_id=line.item_id,
+                purchase_unit_id=(
+                    items[line.item_id].purchase_unit_id if line.item_id is not None else None
+                ),
+                purchase_conversion_factor=(
+                    items[line.item_id].purchase_conversion_factor
+                    if line.item_id is not None else 1
+                ),
                 account_id=line.account_id,
                 quantity=line.quantity,
                 rate=line.rate,

@@ -328,6 +328,12 @@ class Unit(ShopScoped, Base):
     )
     name: Mapped[str] = mapped_column(String(80), nullable=False)
     abbreviation: Mapped[str] = mapped_column(String(16), nullable=False)
+    unit_type: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="LEGACY", server_default=text("'LEGACY'")
+    )
+    is_predefined: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
 
 
 class ShipmentPreference(ShopScoped, Base):
@@ -387,6 +393,9 @@ class Item(ShopScoped, Base):
         ),
         ForeignKeyConstraint(["shop_id", "unit_id"], ["units.shop_id", "units.id"]),
         ForeignKeyConstraint(
+            ["shop_id", "purchase_unit_id"], ["units.shop_id", "units.id"]
+        ),
+        ForeignKeyConstraint(
             ["shop_id", "sales_account_id"], ["accounts.shop_id", "accounts.id"]
         ),
         ForeignKeyConstraint(
@@ -406,6 +415,9 @@ class Item(ShopScoped, Base):
             "height_cm IS NULL OR height_cm >= 0", name="ck_item_height_nonnegative"
         ),
         CheckConstraint("weight_kg IS NULL OR weight_kg >= 0", name="ck_item_weight_nonnegative"),
+        CheckConstraint(
+            "purchase_conversion_factor > 0", name="ck_item_purchase_conversion_positive"
+        ),
         CheckConstraint("selling_price IS NULL OR selling_price >= 0", name="ck_item_price_nonnegative"),
         CheckConstraint("cost_price IS NULL OR cost_price >= 0", name="ck_item_cost_nonnegative"),
         CheckConstraint("gst_rate_percent >= 0 AND gst_rate_percent <= 100", name="ck_item_gst_rate"),
@@ -437,6 +449,10 @@ class Item(ShopScoped, Base):
         server_default=text("'SINGLE_ITEM'"),
     )
     unit_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    purchase_unit_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    purchase_conversion_factor: Mapped[Decimal] = mapped_column(
+        Numeric(18, 4), nullable=False, default=1, server_default=text("1")
+    )
     sku: Mapped[str | None] = mapped_column(String(80))
     gst_rate_percent: Mapped[Decimal] = mapped_column(
         Numeric(7, 4), nullable=False, default=18, server_default=text("18")
@@ -560,6 +576,9 @@ class PurchaseOrderItem(ShopScoped, Base):
         UniqueConstraint("shop_id", "purchase_order_id", "id", "item_id"),
         ForeignKeyConstraint(["shop_id", "purchase_order_id"], ["purchase_orders.shop_id", "purchase_orders.id"]),
         ForeignKeyConstraint(["shop_id", "item_id"], ["items.shop_id", "items.id"]),
+        ForeignKeyConstraint(
+            ["shop_id", "purchase_unit_id"], ["units.shop_id", "units.id"]
+        ),
         ForeignKeyConstraint(["shop_id", "account_id"], ["accounts.shop_id", "accounts.id"]),
         ForeignKeyConstraint(["shop_id", "tax_code_id"], ["tax_codes.shop_id", "tax_codes.id"]),
         CheckConstraint(
@@ -570,6 +589,10 @@ class PurchaseOrderItem(ShopScoped, Base):
     )
     purchase_order_id: Mapped[int] = mapped_column(Integer, nullable=False)
     item_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    purchase_unit_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    purchase_conversion_factor: Mapped[Decimal] = mapped_column(
+        Numeric(18, 4), nullable=False, default=1, server_default=text("1")
+    )
     account_id: Mapped[int] = mapped_column(Integer, nullable=False)
     quantity: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
     received_qty: Mapped[Decimal] = mapped_column(
@@ -755,6 +778,9 @@ class BillItem(ShopScoped, Base):
         UniqueConstraint("shop_id", "id"),
         ForeignKeyConstraint(["shop_id", "bill_id"], ["bills.shop_id", "bills.id"]),
         ForeignKeyConstraint(["shop_id", "item_id"], ["items.shop_id", "items.id"]),
+        ForeignKeyConstraint(
+            ["shop_id", "purchase_unit_id"], ["units.shop_id", "units.id"]
+        ),
         ForeignKeyConstraint(["shop_id", "account_id"], ["accounts.shop_id", "accounts.id"]),
         ForeignKeyConstraint(["shop_id", "tax_code_id"], ["tax_codes.shop_id", "tax_codes.id"]),
         CheckConstraint("quantity > 0 AND rate >= 0", name="ck_bill_item_qty_rate"),
@@ -762,6 +788,10 @@ class BillItem(ShopScoped, Base):
     )
     bill_id: Mapped[int] = mapped_column(Integer, nullable=False)
     item_id: Mapped[int | None] = mapped_column(Integer)
+    purchase_unit_id: Mapped[int | None] = mapped_column(Integer)
+    purchase_conversion_factor: Mapped[Decimal] = mapped_column(
+        Numeric(18, 4), nullable=False, default=1, server_default=text("1")
+    )
     account_id: Mapped[int] = mapped_column(Integer, nullable=False)
     quantity: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
     rate: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
@@ -939,6 +969,9 @@ class VendorCreditItem(ShopScoped, Base):
         UniqueConstraint("shop_id", "id"),
         ForeignKeyConstraint(["shop_id", "vendor_credit_id"], ["vendor_credits.shop_id", "vendor_credits.id"]),
         ForeignKeyConstraint(["shop_id", "item_id"], ["items.shop_id", "items.id"]),
+        ForeignKeyConstraint(
+            ["shop_id", "purchase_unit_id"], ["units.shop_id", "units.id"]
+        ),
         ForeignKeyConstraint(["shop_id", "account_id"], ["accounts.shop_id", "accounts.id"]),
         ForeignKeyConstraint(["shop_id", "tax_code_id"], ["tax_codes.shop_id", "tax_codes.id"]),
         CheckConstraint("quantity > 0 AND rate >= 0", name="ck_vendor_credit_item_qty_rate"),
@@ -946,6 +979,10 @@ class VendorCreditItem(ShopScoped, Base):
     )
     vendor_credit_id: Mapped[int] = mapped_column(Integer, nullable=False)
     item_id: Mapped[int | None] = mapped_column(Integer)
+    purchase_unit_id: Mapped[int | None] = mapped_column(Integer)
+    purchase_conversion_factor: Mapped[Decimal] = mapped_column(
+        Numeric(18, 4), nullable=False, default=1, server_default=text("1")
+    )
     account_id: Mapped[int] = mapped_column(Integer, nullable=False)
     quantity: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
     rate: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)

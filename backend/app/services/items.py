@@ -22,6 +22,8 @@ from app.models import (
     PurchaseOrderItem,
     PurchaseOrderStatus,
     PurchaseReceive,
+    POSSaleItem,
+    POSReturnItem,
     ShipmentPreference,
     Unit,
     TaxCode,
@@ -32,6 +34,7 @@ from app.models import (
 )
 from app.schemas import ItemInput
 from app.services.common import DomainError
+from app.services.units import validate_purchase_conversion
 
 
 def _active_master(session: Session, model: type, shop_id: int, master_id: int | None):
@@ -64,14 +67,6 @@ def _create_inline(session: Session, model: type, shop_id: int, values: dict):
     session.add(record)
     session.flush()
     return record
-
-
-def _resolve_unit(session: Session, shop_id: int, payload: ItemInput) -> int:
-    if payload.unit_id is not None:
-        unit = _active_master(session, Unit, shop_id, payload.unit_id)
-        return unit.id
-    assert payload.unit_new is not None
-    return _create_inline(session, Unit, shop_id, payload.unit_new.model_dump()).id
 
 
 def _resolve_optional(
@@ -113,6 +108,7 @@ def _check_identifiers(
 def _item_values(
     session: Session, shop_id: int, payload: ItemInput, exclude_item_id: int | None = None
 ) -> dict:
+    existing_item = session.get(Item, exclude_item_id) if exclude_item_id is not None else None
     sku = payload.sku.strip() if payload.sku else None
     if not payload.name.strip():
         raise DomainError("Item name cannot be blank", 422)
@@ -142,7 +138,25 @@ def _item_values(
         selected_id=payload.manufacturer_id,
         inline_values=payload.manufacturer_new.model_dump() if payload.manufacturer_new else None,
     )
-    unit_id = _resolve_unit(session, shop_id, payload)
+    stock_unit = _active_master(session, Unit, shop_id, payload.unit_id)
+    purchase_unit_id = payload.purchase_unit_id
+    if purchase_unit_id is None:
+        purchase_unit_id = (
+            existing_item.purchase_unit_id if existing_item is not None else stock_unit.id
+        )
+    purchase_unit = _active_master(session, Unit, shop_id, purchase_unit_id)
+    if not stock_unit.is_predefined and (
+        existing_item is None or existing_item.unit_id != stock_unit.id
+    ):
+        raise DomainError("Choose a predefined stock unit", 422)
+    if not purchase_unit.is_predefined and (
+        existing_item is None or existing_item.purchase_unit_id != purchase_unit.id
+    ):
+        raise DomainError("Choose a predefined purchase unit", 422)
+    conversion_factor = payload.purchase_conversion_factor
+    if payload.purchase_unit_id is None and existing_item is not None:
+        conversion_factor = existing_item.purchase_conversion_factor
+    validate_purchase_conversion(stock_unit, purchase_unit, conversion_factor)
 
     for model, master_id in (
         (Category, payload.category_id),
@@ -163,7 +177,9 @@ def _item_values(
         "height_cm": payload.height_cm,
         "weight_kg": payload.weight_kg,
         "item_type": payload.item_type,
-        "unit_id": unit_id,
+        "unit_id": stock_unit.id,
+        "purchase_unit_id": purchase_unit.id,
+        "purchase_conversion_factor": conversion_factor,
         "sku": sku,
         "gst_rate_percent": payload.gst_rate_percent,
         "description": payload.description,
@@ -207,6 +223,24 @@ def update_item(session: Session, shop_id: int, item_id: int, payload: ItemInput
     if item is None:
         raise DomainError("Item not found", 404)
     values = _item_values(session, shop_id, payload, exclude_item_id=item_id)
+    if item.unit_id != values["unit_id"]:
+        references = (
+            InventoryMovement,
+            PurchaseOrderItem,
+            BillItem,
+            VendorCreditItem,
+            POSSaleItem,
+            POSReturnItem,
+        )
+        if any(
+            session.scalar(
+                select(model.id).where(
+                    model.shop_id == shop_id, model.item_id == item_id
+                ).limit(1)
+            ) is not None
+            for model in references
+        ):
+            raise DomainError("Stock unit cannot change after the item is used", 409)
     identifiers = _check_identifiers(session, shop_id, payload.identifiers, item_id)
     for key, value in values.items():
         setattr(item, key, value)

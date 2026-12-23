@@ -776,7 +776,9 @@ def create_pos_return_without_sale(
         unit_cost = (
             (stock_value / on_hand).quantize(Decimal("0.0001"))
             if on_hand > 0
-            else (item.cost_price or Decimal(0)).quantize(Decimal("0.0001"))
+            else (
+                (item.cost_price or Decimal(0)) / item.purchase_conversion_factor
+            ).quantize(Decimal("0.0001"))
         )
         line_amount = money(requested.quantity * item.selling_price)
         tax_amount = money(line_amount * item.gst_rate_percent / Decimal(100))

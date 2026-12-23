@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from collections import defaultdict
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
@@ -565,7 +565,7 @@ def receive_bill_inventory(
     ).all()
     bill_items = {item.id: item for item in bill_item_rows}
     line_costs = _bill_inventory_costs(bill, bill_item_rows)
-    receipt_values: dict[int, tuple[Decimal, Decimal]] = {}
+    receipt_values: dict[int, tuple[Decimal, Decimal, Decimal]] = {}
     if any(bill_item_id not in bill_items for bill_item_id in requested_ids):
         raise DomainError("A receipt line does not belong to this bill", 422)
 
@@ -603,7 +603,14 @@ def receive_bill_inventory(
         unit_cost = (line_costs[bill_item.id] / bill_item.quantity).quantize(
             Decimal("0.0001")
         )
-        receipt_values[bill_item.id] = (unit_cost, value_amount)
+        stock_quantity = (
+            line.quantity_received * bill_item.purchase_conversion_factor
+        ).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+        if stock_quantity <= 0:
+            raise DomainError(
+                "Received quantity converts to less than the stock precision", 422
+            )
+        receipt_values[bill_item.id] = (unit_cost, value_amount, stock_quantity)
 
     receipt = BillInventoryReceipt(
         shop_id=shop_id,
@@ -636,7 +643,7 @@ def receive_bill_inventory(
             source_id=receipt.id,
             source_line_id=line.id,
             kind=MovementKind.RECEIPT,
-            quantity_delta=line.quantity_received,
+            quantity_delta=receipt_values[line.bill_item_id][2],
             value_delta=line.value_amount,
         )
     inventory_value = sum(
@@ -807,7 +814,9 @@ def create_inventory_action(
                 elif line.unit_cost is not None:
                     unit_cost = line.unit_cost
                 elif item.cost_price is not None:
-                    unit_cost = item.cost_price.quantize(Decimal("0.0001"))
+                    unit_cost = (
+                        item.cost_price / item.purchase_conversion_factor
+                    ).quantize(Decimal("0.0001"))
                 else:
                     raise DomainError(
                         "A unit cost is required to increase stock when no cost is available",

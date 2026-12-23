@@ -137,7 +137,7 @@ export default function POSPage({ shopId, sales, returns, onRefresh }: POSPagePr
           item.item_id === id ? { ...item, quantity: item.quantity + 1, available } : item,
         );
       }
-      if (available < 1) {
+      if (available <= 0) {
         setError(`${row.name} is out of stock.`);
         return previous;
       }
@@ -178,9 +178,9 @@ export default function POSPage({ shopId, sales, returns, onRefresh }: POSPagePr
   };
 
   const setQuantity = (itemId: number, nextQuantity: number) => {
-    setCart((previous) => previous
-      .map((item) => item.item_id === itemId ? { ...item, quantity: nextQuantity } : item)
-      .filter((item) => item.quantity > 0));
+    setCart((previous) => previous.map((item) =>
+      item.item_id === itemId ? { ...item, quantity: nextQuantity } : item,
+    ));
   };
 
   const salePayload = () => ({
@@ -462,14 +462,19 @@ export default function POSPage({ shopId, sales, returns, onRefresh }: POSPagePr
             <div className="pos-cart-lines">
               {cart.map((item) => (
                 <div className="pos-cart-line" key={item.item_id}>
-                  <div className="pos-cart-item"><strong>{item.name}</strong><small>{money(item.selling_price)} each</small></div>
+                  <div className="pos-cart-item"><strong>{item.name}</strong><small>{money(item.selling_price)} / {item.unit_abbreviation ?? "unit"}</small></div>
                   <div className="pos-quantity">
-                    <button type="button" onClick={() => setQuantity(item.item_id, item.quantity - 1)} aria-label={`Remove one ${item.name}`}>−</button>
+                    <button type="button" onClick={() => {
+                      if (item.quantity <= 1) setCart((previous) => previous.filter((row) => row.item_id !== item.item_id));
+                      else setQuantity(item.item_id, item.quantity - 1);
+                    }} aria-label={`Remove one ${item.name}`}>−</button>
                     <input aria-label={`${item.name} quantity`} value={item.quantity} onChange={(event) => {
                       const quantity = asNumber(event.target.value);
-                      if (!event.target.value) setQuantity(item.item_id, 0);
-                      else if (quantity <= item.available) setQuantity(item.item_id, quantity);
-                      else setError(`Only ${item.available} units available.`);
+                      if (!event.target.value || quantity === 0) setQuantity(item.item_id, 0);
+                      else if (quantity > 0 && quantity <= item.available) setQuantity(item.item_id, quantity);
+                      else setError(quantity <= 0 ? "Quantity must be greater than zero." : `Only ${item.available} units available.`);
+                    }} onBlur={() => {
+                      if (item.quantity <= 0) setCart((previous) => previous.filter((row) => row.item_id !== item.item_id));
                     }} inputMode="decimal" />
                     <button type="button" onClick={() => {
                       if (item.quantity < item.available) setQuantity(item.item_id, item.quantity + 1);
@@ -495,8 +500,8 @@ export default function POSPage({ shopId, sales, returns, onRefresh }: POSPagePr
               <div className="pos-balance"><span>{remaining >= 0 ? "Remaining balance" : "Overpaid"}</span><strong>{money(Math.abs(remaining))}</strong></div>
             </div>
             <div className="pos-actions">
-              <button type="button" className="button button-quiet" onClick={() => void saveOrder()} disabled={!cart.length || working}>Save order</button>
-              <button type="button" className="button button-primary pos-complete" onClick={() => void completeSale()} disabled={!cart.length || paid > total || working}>{working ? "Please wait…" : "Complete sale"}</button>
+              <button type="button" className="button button-quiet" onClick={() => void saveOrder()} disabled={!cart.length || cart.some((item) => item.quantity <= 0) || working}>Save order</button>
+              <button type="button" className="button button-primary pos-complete" onClick={() => void completeSale()} disabled={!cart.length || cart.some((item) => item.quantity <= 0) || paid > total || working}>{working ? "Please wait…" : "Complete sale"}</button>
             </div>
           </div>
         </div>

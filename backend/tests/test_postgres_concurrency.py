@@ -54,8 +54,14 @@ def test_concurrent_receives_cannot_over_receive_one_po():
         with sessions.begin() as session:
             shop = create_shop_with_accounts(session, {"shop_name": "Concurrency Shop"})
             vendor = Vendor(shop_id=shop.id, name="Concurrent Vendor")
-            unit = Unit(shop_id=shop.id, name="Each", abbreviation="ea")
-            session.add_all((vendor, unit))
+            unit = session.scalar(
+                select(Unit).where(
+                    Unit.shop_id == shop.id,
+                    Unit.abbreviation == "pc",
+                    Unit.is_predefined.is_(True),
+                )
+            )
+            session.add(vendor)
             session.flush()
             address = Address(
                 shop_id=shop.id,
@@ -81,6 +87,8 @@ def test_concurrent_receives_cannot_over_receive_one_po():
                 name="Concurrent Item",
                 type="GOODS",
                 unit_id=unit.id,
+                purchase_unit_id=unit.id,
+                purchase_conversion_factor=Decimal("1"),
                 purchase_info_enabled=True,
                 cost_price=Decimal("1.00"),
                 purchase_account_id=purchase_account.id,

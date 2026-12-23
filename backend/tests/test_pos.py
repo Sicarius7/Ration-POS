@@ -20,16 +20,13 @@ def _pos_context(client):
     shop_id = shop.json()["id"]
     accounts = client.get(f"/api/v1/shops/{shop_id}/masters/accounts").json()
     sales_account_id = next(row["id"] for row in accounts if row["system_key"] == "SALES")
-    units = client.post(
-        f"/api/v1/shops/{shop_id}/masters/units",
-        json={"name": "Piece", "abbreviation": "pc"},
-    )
-    assert units.status_code == 201, units.text
+    units = client.get(f"/api/v1/shops/{shop_id}/masters/units").json()
+    piece = next(unit for unit in units if unit["abbreviation"] == "pc")
     item = client.post(
         f"/api/v1/shops/{shop_id}/items",
         json={
             "name": "Tea",
-            "unit_id": units.json()["id"],
+            "unit_id": piece["id"],
             "sku": "TEA-001",
             "identifiers": ["8901002003004"],
             "gst_rate_percent": "5",

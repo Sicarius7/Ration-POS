@@ -69,7 +69,7 @@ The ORM schema in `backend/app/models.py` includes:
 
 Rows carry creation/update timestamps; soft-deletable masters also carry `deleted_at`. Major document rows retain the shop and delivery address snapshots when the PO is sent, bill is opened, or a credit note is opened. Advanced payments do not require a delivery address. Snapshot JSON is immutable through the API.
 
-New shops receive system accounts for Accounts Payable, Cash, Bank, Accounts Receivable, Inventory, Input GST, Output GST, Vendor Advances, Sales, Cost of Goods Sold, Purchases, Opening Balance Equity, and Inventory Loss / Damaged Goods. Existing shops receive system accounts through migrations. System accounts cannot be changed or deleted. Additional accounts, vendors, categories, brands, manufacturers, units, shipment preferences, and tax codes are managed per shop.
+New shops receive system accounts for Accounts Payable, Cash, Bank, Accounts Receivable, Inventory, Input GST, Output GST, Vendor Advances, Sales, Cost of Goods Sold, Purchases, Opening Balance Equity, and Inventory Loss / Damaged Goods. Existing shops receive system accounts through migrations. System accounts cannot be changed or deleted. Additional accounts, vendors, categories, brands, manufacturers, shipment preferences, and tax codes are managed per shop. Units are a predefined catalog seeded for each shop; users cannot create or edit units.
 
 ## API reference
 
@@ -80,7 +80,7 @@ All routes below are prefixed with `/api/v1`. Requests use JSON except image and
 - `GET /shops?q=...`, `POST /shops`, `GET /shops/{shop_id}`, `PATCH /shops/{shop_id}`, `DELETE /shops/{shop_id}`.
 - `GET|POST /shops/{shop_id}/addresses`; `PUT|DELETE /shops/{shop_id}/addresses/{address_id}`.
 - `GET|POST /shops/{shop_id}/masters/{kind}`; `GET|PUT|DELETE /shops/{shop_id}/masters/{kind}/{record_id}`.
-- `kind`: `accounts`, `vendors`, `manufacturers`, `brands`, `categories`, `units`, `shipment-preferences`, or `tax-codes`. List routes accept `q`, `limit`, and `offset`.
+- `kind`: `accounts`, `vendors`, `manufacturers`, `brands`, `categories`, `units`, `shipment-preferences`, or `tax-codes`. Units are read-only; other master lists accept `q`, `limit`, and `offset`.
 - Shop addresses use `owner_type=SHOP` and `owner_id=shop_id`; vendor addresses use `owner_type=VENDOR` and that shop's `vendor_id`. Customer addresses are rejected in v1.
 - Master deletion is soft deletion and is rejected if the record is used by active items or posted transactions/ledger rows.
 
@@ -88,7 +88,8 @@ All routes below are prefixed with `/api/v1`. Requests use JSON except image and
 
 - `POST /shops/{shop_id}/items`, `GET /shops/{shop_id}/items?q=...`, `GET|PUT|DELETE /shops/{shop_id}/items/{item_id}`.
 - `POST /shops/{shop_id}/items/{item_id}/images?role=front|rear|other`, `GET|DELETE /shops/{shop_id}/items/{item_id}/images/{media_id}`.
-- An item is always `GOODS`. Add/update accepts a selected `unit_id` or `unit_new`; brand/manufacturer may be selected or created inline. Inventory tracking is not an item form option.
+- An item is always `GOODS`. Select its predefined stock/selling unit and purchase unit. `purchase_conversion_factor` records the stock quantity in one purchase unit (for example, one bag = 25 kg); brand/manufacturer may be selected or created inline. Inventory tracking is not an item form option.
+- Purchase-order and bill quantities/rates use the item's purchase unit. Bill stock receipts convert received quantities into the stock unit, while POS quantities/prices use the stock unit and support fractional quantities such as 1.25 kg or 2.5 m. Stock units cannot be changed after inventory activity.
 - Enabled sales information requires a nonnegative `selling_price` and same-shop sales account; enabled purchase information requires a nonnegative `cost_price` and same-shop purchase account. Dimensions and weight cannot be negative. Active SKUs and identifiers are unique case-insensitively per shop.
 - Images are PNG, JPEG, or WebP, max 5 MiB each and 15 per item. File names are replaced by generated storage keys; uploaded bytes are stored below `STORAGE_ROOT`.
 
@@ -96,9 +97,9 @@ All routes below are prefixed with `/api/v1`. Requests use JSON except image and
 
 - `GET /shops/{shop_id}/inventory?q=...` returns active catalog items with on-hand, available, stock value, and average unit cost. Available stock equals on-hand stock.
 - `POST /shops/{shop_id}/inventory/opening-balances` records positive starting quantities and unit cost. Each item can have opening stock recorded only before any stock movement; opening value is offset to Opening Balance Equity.
-- `POST /shops/{shop_id}/bills/{bill_id}/inventory-receipts` posts a physical receipt with a date and one or more bill-item quantities. Only posted, non-void bills and catalog-linked bill lines are eligible; partial receipts are supported, and received quantities cannot exceed the remaining bill quantity.
+- `POST /shops/{shop_id}/bills/{bill_id}/inventory-receipts` posts a physical receipt with a date and one or more bill-item quantities in each line's purchase unit. Only posted, non-void bills and catalog-linked bill lines are eligible; partial receipts are supported, and received quantities cannot exceed the remaining bill quantity. Received quantities are converted into stock units.
 - `GET|POST /shops/{shop_id}/inventory/actions` lists and records `MANUAL_RECEIPT` and `STOCK_ADJUSTMENT` actions. Adjustments require an `adjustment_direction` (`INCREASE` or `DECREASE`) and `reason_code` (`EXPIRED`, `SPOILED`, `DAMAGED`, `STOLEN`, `PHYSICAL_COUNT`, `ENTRY_CORRECTION`, or `OTHER`); `OTHER` requires descriptive `reason` details. `POST .../inventory/actions/{action_id}/void` appends reversing movements and journals.
-- Manual additions require a unit cost and credit the item's purchase account (or the system Purchases account if the item has no purchase account); no source account is selected during entry. Decreases remove stock at moving weighted-average cost and debit Inventory Loss / Damaged Goods. Increases use the current average cost, or item cost / a supplied unit cost when no stock exists, and credit Inventory Adjustment Gain. Bill payments and vendor credits do not change physical stock.
+- Manual additions require a unit cost and credit the item's purchase account (or the system Purchases account if the item has no purchase account); no source account is selected during entry. Decreases remove stock at moving weighted-average cost and debit Inventory Loss / Damaged Goods. Increases use the current average cost, or item purchase cost converted to stock-unit cost / a supplied unit cost when no stock exists, and credit Inventory Adjustment Gain. Bill payments and vendor credits do not change physical stock.
 
 ### Point-of-sale checkout
 

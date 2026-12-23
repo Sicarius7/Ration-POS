@@ -260,6 +260,8 @@ def create_master_record(
 ):
     if kind not in MASTER_CONFIG:
         raise DomainError("Unknown master-data type", 404)
+    if kind == "units":
+        raise DomainError("Units are predefined and cannot be created", 409)
     model, _ = MASTER_CONFIG[kind]
     parsed_payload = _parse_master_payload(kind, payload)
     values = parsed_payload.model_dump()
@@ -315,6 +317,8 @@ def update_master_record(
 ):
     if kind not in MASTER_CONFIG:
         raise DomainError("Unknown master-data type", 404)
+    if kind == "units":
+        raise DomainError("Units are predefined and cannot be changed", 409)
     model, _ = MASTER_CONFIG[kind]
     parsed_payload = _parse_master_payload(kind, payload)
     values = parsed_payload.model_dump()
@@ -329,6 +333,8 @@ def delete_master_record(
 ):
     if kind not in MASTER_CONFIG:
         raise DomainError("Unknown master-data type", 404)
+    if kind == "units":
+        raise DomainError("Predefined units cannot be archived", 409)
     with session.begin():
         soft_delete_master(session, MASTER_CONFIG[kind][0], shop_id, record_id)
 
@@ -339,6 +345,8 @@ def restore_master_record(
 ):
     if kind not in MASTER_CONFIG:
         raise DomainError("Unknown master-data type", 404)
+    if kind == "units":
+        raise DomainError("Units are predefined and cannot be changed", 409)
     with session.begin():
         require_shop(session, shop_id)
         record = restore_master(session, MASTER_CONFIG[kind][0], shop_id, record_id)
