@@ -118,7 +118,7 @@ class ItemInput(APIModel):
     unit_id: int | None = None
     purchase_unit_id: int | None = None
     purchase_conversion_factor: Decimal = Field(
-        default=Decimal("1"), gt=0, max_digits=18, decimal_places=4
+        default=Decimal("1"), gt=0, max_digits=18, decimal_places=2
     )
     sku: str | None = Field(default=None, max_length=80)
     gst_rate_percent: Decimal = Field(default=Decimal("18"), ge=0, le=100, max_digits=7, decimal_places=2)
@@ -315,8 +315,8 @@ class VendorCreditInput(APIModel):
 
 class InventoryOpeningLineInput(APIModel):
     item_id: int
-    quantity: Decimal = Field(gt=0, max_digits=18, decimal_places=4)
-    unit_cost: Decimal = Field(ge=0, max_digits=18, decimal_places=4)
+    quantity: Decimal = Field(gt=0, max_digits=18, decimal_places=2)
+    unit_cost: Decimal = Field(ge=0, max_digits=18, decimal_places=2)
 
 class InventoryOpeningInput(APIModel):
     lines: list[InventoryOpeningLineInput] = Field(min_length=1)
@@ -331,7 +331,7 @@ class InventoryOpeningInput(APIModel):
 
 class BillInventoryReceiptLineInput(APIModel):
     bill_item_id: int
-    quantity_received: Decimal = Field(gt=0, max_digits=18, decimal_places=4)
+    quantity_received: Decimal = Field(gt=0, max_digits=18, decimal_places=2)
 
 
 class BillInventoryReceiptInput(APIModel):
@@ -348,8 +348,8 @@ class BillInventoryReceiptInput(APIModel):
 
 class InventoryActionLineInput(APIModel):
     item_id: int
-    quantity: Decimal = Field(gt=0, max_digits=18, decimal_places=4)
-    unit_cost: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=4)
+    quantity: Decimal = Field(gt=0, max_digits=18, decimal_places=2)
+    unit_cost: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=2)
 
 class InventoryActionInput(APIModel):
     action_type: InventoryActionType
@@ -391,7 +391,7 @@ class InventoryActionInput(APIModel):
 
 class POSSaleLineInput(APIModel):
     item_id: int
-    quantity: Decimal = Field(gt=0, max_digits=18, decimal_places=4)
+    quantity: Decimal = Field(gt=0, max_digits=18, decimal_places=2)
 
 
 class POSSaleInput(APIModel):
@@ -439,7 +439,7 @@ class POSSaleCompleteInput(APIModel):
 
 class POSReturnLineInput(APIModel):
     sale_item_id: int
-    quantity: Decimal = Field(gt=0, max_digits=18, decimal_places=4)
+    quantity: Decimal = Field(gt=0, max_digits=18, decimal_places=2)
     reason: str = Field(min_length=1, max_length=250)
     restock: bool = True
 
@@ -466,7 +466,7 @@ class POSReturnInput(APIModel):
 
 class POSUnlinkedReturnLineInput(APIModel):
     item_id: int
-    quantity: Decimal = Field(gt=0, max_digits=18, decimal_places=4)
+    quantity: Decimal = Field(gt=0, max_digits=18, decimal_places=2)
     reason: str = Field(min_length=1, max_length=250)
     restock: bool = True
 

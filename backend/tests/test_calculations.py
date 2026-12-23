@@ -3,22 +3,26 @@ from decimal import Decimal
 import pytest
 
 from app.models import DiscountScope, TaxLevel
-from app.services.calculations import assert_client_total, calculate_document
+from app.services.calculations import assert_client_total, calculate_document, money
 from app.services.common import DomainError
 
 
 def test_item_tax_and_discount_round_to_inr_paise():
     result = calculate_document(
-        [{"quantity": Decimal("2"), "rate": Decimal("10.005"), "discount_percent": Decimal("10"),
+        [{"quantity": Decimal("2"), "rate": Decimal("10.01"), "discount_percent": Decimal("10"),
           "tax_percent": Decimal("5")}],
         tax_level=TaxLevel.ITEM,
         discount_scope=DiscountScope.ITEM,
         adjustment=Decimal("-1"),
     )
 
-    assert result["lines"][0]["line_amount"] == Decimal("18.01")
+    assert result["lines"][0]["line_amount"] == Decimal("18.02")
     assert result["lines"][0]["tax_amount"] == Decimal("0.90")
-    assert result["total"] == Decimal("17.91")
+    assert result["total"] == Decimal("17.92")
+
+
+def test_money_rounds_intermediate_decimal_values_to_paise():
+    assert money(Decimal("1.005")) == Decimal("1.01")
 
 
 def test_order_discount_requires_order_scope_and_cannot_exceed_subtotal():

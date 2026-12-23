@@ -11,7 +11,7 @@ ZERO = Decimal("0.00")
 HUNDRED = Decimal("100")
 
 
-def money(value: Decimal | int | float | str) -> Decimal:
+def money(value: Decimal | int | str) -> Decimal:
     return decimal_value(value).quantize(CENT, rounding=ROUND_HALF_UP)
 
 

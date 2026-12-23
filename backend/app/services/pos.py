@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import date, datetime, timezone
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
@@ -349,9 +349,11 @@ def complete_pos_sale(
             else Decimal("0.00")
         )
         unit_cost = (
-            (value_amount / line.quantity).quantize(Decimal("0.0001"))
+            (value_amount / line.quantity).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
             if line.quantity
-            else Decimal("0.0000")
+            else Decimal("0.00")
         )
         line.unit_cost = unit_cost
         total_cogs += value_amount
@@ -774,11 +776,13 @@ def create_pos_return_without_sale(
         on_hand = balance.on_hand if balance is not None else Decimal(0)
         stock_value = balance.stock_value if balance is not None else Decimal(0)
         unit_cost = (
-            (stock_value / on_hand).quantize(Decimal("0.0001"))
+            (stock_value / on_hand).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
             if on_hand > 0
             else (
                 (item.cost_price or Decimal(0)) / item.purchase_conversion_factor
-            ).quantize(Decimal("0.0001"))
+            ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         )
         line_amount = money(requested.quantity * item.selling_price)
         tax_amount = money(line_amount * item.gst_rate_percent / Decimal(100))

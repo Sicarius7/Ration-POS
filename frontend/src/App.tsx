@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useState, type FormEvent, type ReactNode } from "react";
-import { api, dateLabel, json, money, shopPath, text, type Row } from "./api";
+import { api, dateLabel, json, limitDecimalPlaces, money, shopPath, stepNumberInput, text, type Row } from "./api";
 import POSPage from "./POSPage";
 
 type Screen = "overview" | "pos" | "items" | "inventory" | "stock-add" | "stock-adjustment" | "orders" | "receives" | "bills" | "payments" | "credits" | "directory" | "master-data";
@@ -81,14 +81,6 @@ function allocateAmount(total: number, weights: number[]): number[] {
     return share;
   });
 }
-const limitDecimalPlaces = (value: string) => {
-  if (/e/i.test(value)) {
-    const numericValue = Number(value);
-    return Number.isFinite(numericValue) ? String(Math.trunc(numericValue * 100) / 100) : value;
-  }
-  const decimalIndex = value.indexOf(".");
-  return decimalIndex < 0 ? value : `${value.slice(0, decimalIndex)}.${value.slice(decimalIndex + 1, decimalIndex + 3)}`;
-};
 const value = (row: Row, key: string, fallback = "") => text(row[key], fallback);
 const activeStatus = (status: unknown) => String(status ?? "").toUpperCase();
 const accountByKey = (accounts: Row[], key: string) => accounts.find((account) => account.system_key === key);
@@ -125,7 +117,7 @@ function Icon({ name, size = 18 }: { name: string; size?: number }) {
 
 function quantityLabel(value: unknown) {
   const quantity = Number(value ?? 0);
-  return new Intl.NumberFormat("en-IN", { maximumFractionDigits: 4 }).format(Number.isFinite(quantity) ? quantity : 0);
+  return new Intl.NumberFormat("en-IN", { maximumFractionDigits: 2 }).format(Number.isFinite(quantity) ? quantity : 0);
 }
 
 function Status({ status }: { status: unknown }) {
@@ -869,13 +861,13 @@ function InventoryOpeningForm({ inventory, busy, onSubmit }: { inventory: Row[];
         const values = quantities[itemId] ?? { quantity: "", unit_cost: "" };
         return <div className="inventory-entry-row inventory-opening-row" key={itemId}>
           <div><strong>{value(item, "name")}</strong><small>{value(item, "unit_abbreviation")}</small></div>
-          <Field label="On hand"><input aria-label={`${value(item, "name")} on hand`} type="number" min="0" step="0.0001" value={values.quantity} onChange={(event) => {
+          <Field label="On hand"><input aria-label={`${value(item, "name")} on hand`} type="number" min="0" step="any" value={values.quantity} onKeyDown={(event) => stepNumberInput(event, values.quantity, (quantity) => setQuantities((previous) => ({ ...previous, [itemId]: { ...values, quantity } })))} onChange={(event) => {
             setFormError("");
-            setQuantities((previous) => ({ ...previous, [itemId]: { ...values, quantity: event.target.value } }));
+            setQuantities((previous) => ({ ...previous, [itemId]: { ...values, quantity: limitDecimalPlaces(event.target.value) } }));
           }} /></Field>
-          <Field label="Unit cost"><input aria-label={`${value(item, "name")} unit cost`} type="number" min="0" step="0.0001" value={values.unit_cost} onChange={(event) => {
+          <Field label="Unit cost"><input aria-label={`${value(item, "name")} unit cost`} type="number" min="0" step="any" value={values.unit_cost} onKeyDown={(event) => stepNumberInput(event, values.unit_cost, (unit_cost) => setQuantities((previous) => ({ ...previous, [itemId]: { ...values, unit_cost } })))} onChange={(event) => {
             setFormError("");
-            setQuantities((previous) => ({ ...previous, [itemId]: { ...values, unit_cost: event.target.value } }));
+            setQuantities((previous) => ({ ...previous, [itemId]: { ...values, unit_cost: limitDecimalPlaces(event.target.value) } }));
           }} /></Field>
         </div>;
       })}
@@ -1029,9 +1021,9 @@ function InventoryActionForm({ actionType, data, shopId, busy, onSubmit, onCreat
     <div className="stock-action-line-list">
       {lines.map((line, index) => <div className="stock-action-line" key={index}>
         <Field label="Item" required><select required value={line.item_id} onChange={(event) => selectItem(index, event.target.value)}><option value="">Choose item</option>{inventory.map((item) => <option key={item.item_id} value={item.item_id}>{value(item, "name")} · available {quantityLabel(item.available)}</option>)}</select></Field>
-        <Field label={manual ? "Quantity to add" : increasing ? "Quantity to increase" : "Quantity to decrease"} required><input required type="number" min="0.0001" step="0.0001" value={line.quantity} onChange={(event) => updateLine(index, { quantity: event.target.value })} /></Field>
-        {manual && <Field label="Unit cost" required><input required type="number" min="0" step="0.0001" value={line.unit_cost} onChange={(event) => updateLine(index, { unit_cost: event.target.value })} /></Field>}
-        {increasing && Number(inventory.find((item) => Number(item.item_id) === Number(line.item_id))?.on_hand ?? 0) <= 0 && <Field label="Unit cost (optional)"><input type="number" min="0" step="0.0001" value={line.unit_cost} onChange={(event) => updateLine(index, { unit_cost: event.target.value })} placeholder="Use item cost if blank" /></Field>}
+        <Field label={manual ? "Quantity to add" : increasing ? "Quantity to increase" : "Quantity to decrease"} required><input required type="number" min="0.01" step="any" value={line.quantity} onKeyDown={(event) => stepNumberInput(event, line.quantity, (quantity) => updateLine(index, { quantity }))} onChange={(event) => updateLine(index, { quantity: limitDecimalPlaces(event.target.value) })} /></Field>
+        {manual && <Field label="Unit cost" required><input required type="number" min="0" step="any" value={line.unit_cost} onKeyDown={(event) => stepNumberInput(event, line.unit_cost, (unit_cost) => updateLine(index, { unit_cost }))} onChange={(event) => updateLine(index, { unit_cost: limitDecimalPlaces(event.target.value) })} /></Field>}
+        {increasing && Number(inventory.find((item) => Number(item.item_id) === Number(line.item_id))?.on_hand ?? 0) <= 0 && <Field label="Unit cost (optional)"><input type="number" min="0" step="any" value={line.unit_cost} onKeyDown={(event) => stepNumberInput(event, line.unit_cost, (unit_cost) => updateLine(index, { unit_cost }))} onChange={(event) => updateLine(index, { unit_cost: limitDecimalPlaces(event.target.value) })} placeholder="Use item cost if blank" /></Field>}
         {lines.length > 1 && <button className="icon-btn stock-line-remove" type="button" aria-label="Remove item line" onClick={() => setLines((previous) => previous.filter((_, lineIndex) => lineIndex !== index))}><Icon name="close" size={16} /></button>}
       </div>)}
     </div>
@@ -1089,9 +1081,9 @@ function BillInventoryReceiptForm({ bill, items, units, busy, onSubmit }: { bill
         const conversion = Number(line.purchase_conversion_factor ?? 1);
         return <div className="inventory-entry-row" key={lineId}>
           <div><strong>{itemName}</strong><small>{quantityLabel(remaining)} {value(unit ?? {}, "abbreviation")} remaining · 1 {value(unit ?? {}, "abbreviation")} = {quantityLabel(conversion)} {value(stockUnit ?? {}, "abbreviation")}</small></div>
-          <Field label="Received"><input aria-label={`${itemName} quantity received`} type="number" min="0" max={remaining} step="0.0001" value={quantities[lineId] ?? ""} onChange={(event) => {
+          <Field label="Received"><input aria-label={`${itemName} quantity received`} type="number" min="0" max={remaining} step="any" value={quantities[lineId] ?? ""} onKeyDown={(event) => stepNumberInput(event, quantities[lineId] ?? "", (quantity) => setQuantities((previous) => ({ ...previous, [lineId]: quantity })))} onChange={(event) => {
             setFormError("");
-            setQuantities((previous) => ({ ...previous, [lineId]: event.target.value }));
+            setQuantities((previous) => ({ ...previous, [lineId]: limitDecimalPlaces(event.target.value) }));
           }} /></Field>
         </div>;
       })}
@@ -1757,7 +1749,7 @@ function WorkspaceForm({ kind, data, shopId, busy, initialBill, initialAdvance, 
         set("purchase_unit_id", event.target.value);
         if (event.target.value === fields.unit_id) set("purchase_conversion_factor", "1");
       }}><option value="">Choose purchase unit</option>{itemUnits.map((row) => <option key={row.id} value={row.id}>{value(row, "name")} ({value(row, "abbreviation")})</option>)}</select></Field>
-      <Field label={`Stock units per ${value(data.units.find((unit) => Number(unit.id) === Number(fields.purchase_unit_id || fields.unit_id)) ?? {}, "abbreviation", "purchase unit")}`} required><input required disabled={Boolean(fields.unit_id && fields.purchase_unit_id === fields.unit_id)} type="number" min="0.0001" step="0.0001" value={fields.purchase_conversion_factor} onChange={(event) => set("purchase_conversion_factor", event.target.value)} /></Field>
+      <Field label={`Stock units per ${value(data.units.find((unit) => Number(unit.id) === Number(fields.purchase_unit_id || fields.unit_id)) ?? {}, "abbreviation", "purchase unit")}`} required><input required disabled={Boolean(fields.unit_id && fields.purchase_unit_id === fields.unit_id)} type="number" min="0.01" step="any" value={fields.purchase_conversion_factor} onKeyDown={(event) => stepNumberInput(event, fields.purchase_conversion_factor, (factor) => set("purchase_conversion_factor", factor))} onChange={(event) => set("purchase_conversion_factor", limitDecimalPlaces(event.target.value))} /></Field>
       <div className="form-note"><Icon name="spark" size={15} /> For example, if stock is tracked in kg, set Bag as the purchase unit and enter 25 for a 25 kg bag. POS prices and quantities use the stock unit.</div>
       <Field label="Length (cm)"><NumberInput min={0} value={fields.length_cm} onChange={(next) => set("length_cm", next)} /></Field>
       <Field label="Width (cm)"><NumberInput min={0} value={fields.width_cm} onChange={(next) => set("width_cm", next)} /></Field>
@@ -2011,7 +2003,7 @@ function LineEditor({ lines, items, units, accounts, taxCodes, taxLevel, purchas
       return <div className="line-entry" key={line.client_id}><div className="line-entry-main">
         <Field label="Item"><select disabled={!canAddLine} value={line.item_id} onChange={(event) => { updateLine(index, "item_id", event.target.value); const selected = items.find((row) => Number(row.id) === Number(event.target.value)); updateLine(index, "rate", String(selected?.cost_price ?? "0")); updateLine(index, "account_id", String(selected?.purchase_account_id ?? purchaseAccount?.id ?? inventoryAccount?.id ?? "")); if (selected) { updateLine(index, "purchase_unit_id", String(selected.purchase_unit_id ?? selected.unit_id ?? "")); updateLine(index, "purchase_conversion_factor", String(selected.purchase_conversion_factor ?? "1")); } if (editableGst) { updateLine(index, "gst_rate_percent", String(selected?.gst_rate_percent ?? "18")); updateLine(index, "tax_code_id", ""); } }}><option value="">Choose item</option>{items.map((row) => { const unit = units.find((candidate) => Number(candidate.id) === Number(row.purchase_unit_id)); return <option key={row.id} value={row.id}>{value(row, "name")}{row.sku ? ` · ${row.sku}` : ""}{unit ? ` · ${value(unit, "abbreviation")}` : ""}</option>; })}</select></Field>
         <Field label="Account"><select value={line.account_id || String(item?.purchase_account_id ?? purchaseAccount?.id ?? inventoryAccount?.id ?? "")} onChange={(event) => updateLine(index, "account_id", event.target.value)}><option value="">Choose account</option>{accounts.map((account) => <option key={account.id} value={account.id}>{value(account, "name")}</option>)}</select></Field>
-        <Field label={`Qty (${value(purchaseUnit ?? {}, "abbreviation", "unit")})`}><NumberInput min={0.0001} value={line.quantity} onChange={(next) => updateLine(index, "quantity", next)} /></Field>
+        <Field label={`Qty (${value(purchaseUnit ?? {}, "abbreviation", "unit")})`}><NumberInput min={0.01} value={line.quantity} onChange={(next) => updateLine(index, "quantity", next)} /></Field>
         <Field label={`Rate (INR / ${value(purchaseUnit ?? {}, "abbreviation", "unit")})`}><NumberInput min={0} value={line.rate} onChange={(next) => updateLine(index, "rate", next)} /></Field>
         {showDiscount && <Field label="Discount %"><NumberInput min={0} max={100} value={line.discount_percent} onChange={(next) => updateLine(index, "discount_percent", next)} /></Field>}
         {taxLevel === "ITEM" && editableGst && <Field label="GST (%)" required><NumberInput required min={0} max={100} value={line.gst_rate_percent} onChange={(next) => updateLine(index, "gst_rate_percent", next)} /></Field>}
@@ -2069,6 +2061,7 @@ function NumberInput({ value, onChange, min, max, required, placeholder, ariaLab
       step="any"
       value={normalizedValue}
       placeholder={placeholder}
+      onKeyDown={(event) => stepNumberInput(event, normalizedValue, onChange)}
       onChange={(event) => onChange(limitDecimalPlaces(event.target.value))}
     />
     <span className="number-input-actions">

@@ -64,7 +64,7 @@ def test_pos_search_and_saved_orders_keep_customer_details_optional(client):
     by_barcode = client.get(f"{base}/items?q=8901002003004")
     assert by_barcode.status_code == 200
     assert by_barcode.json()[0]["item_id"] == context["item_id"]
-    assert by_barcode.json()[0]["available"] == "10.0000"
+    assert by_barcode.json()[0]["available"] == "10.00"
     assert client.get(f"{base}/items?q=Tea").json()[0]["name"] == "Tea"
 
     saved = client.post(
@@ -98,7 +98,7 @@ def test_pos_search_and_saved_orders_keep_customer_details_optional(client):
     )
     assert resumed.status_code == 200, resumed.text
     assert resumed.json()["customer_phone"] == "98765"
-    assert resumed.json()["lines"][0]["quantity"] == "1.0000"
+    assert resumed.json()["lines"][0]["quantity"] == "1.00"
     assert resumed.json()["total"] == "10.50"
 
 

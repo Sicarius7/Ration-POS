@@ -199,7 +199,7 @@ def test_partial_receives_update_po_without_changing_stock(client):
         assert balance.on_hand == Decimal("3.0000")
         assert movements == []
         assert po_row.status == PurchaseOrderStatus.SENT
-        assert client.get(f"/api/v1/shops/{shop_id}/purchase-orders/{po['id']}").json()["lines"][0]["received_qty"] == "0.0000"
+        assert client.get(f"/api/v1/shops/{shop_id}/purchase-orders/{po['id']}").json()["lines"][0]["received_qty"] == "0.00"
     finally:
         db.close()
 

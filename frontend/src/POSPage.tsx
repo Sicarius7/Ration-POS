@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
-import { api, json, money, type Row } from "./api";
+import { api, json, limitDecimalPlaces, money, stepNumberInput, type Row } from "./api";
 
 type POSItem = {
   id: number;
@@ -469,8 +469,9 @@ export default function POSPage({ shopId, sales, returns, onRefresh }: POSPagePr
                       else setQuantity(item.item_id, item.quantity - 1);
                     }} aria-label={`Remove one ${item.name}`}>−</button>
                     <input aria-label={`${item.name} quantity`} value={item.quantity} onChange={(event) => {
-                      const quantity = asNumber(event.target.value);
-                      if (!event.target.value || quantity === 0) setQuantity(item.item_id, 0);
+                      const normalized = limitDecimalPlaces(event.target.value);
+                      const quantity = asNumber(normalized);
+                      if (!normalized || quantity === 0) setQuantity(item.item_id, 0);
                       else if (quantity > 0 && quantity <= item.available) setQuantity(item.item_id, quantity);
                       else setError(quantity <= 0 ? "Quantity must be greater than zero." : `Only ${item.available} units available.`);
                     }} onBlur={() => {
@@ -493,8 +494,8 @@ export default function POSPage({ shopId, sales, returns, onRefresh }: POSPagePr
             </div>
             <div className="pos-payment-fields">
               <div className="pos-section-label"><strong>Payment</strong><span>Split between cash and online if needed</span></div>
-              <label><span>Cash</span><span className="pos-money-input"><b>₹</b><input aria-label="Cash payment amount" type="number" min="0" step="0.01" value={cashAmount} onChange={(event) => setCashAmount(event.target.value)} placeholder="0.00" /></span></label>
-              <label><span>Online</span><span className="pos-money-input"><b>₹</b><input aria-label="Online payment amount" type="number" min="0" step="0.01" value={onlineAmount} onChange={(event) => setOnlineAmount(event.target.value)} placeholder="0.00" /></span></label>
+              <label><span>Cash</span><span className="pos-money-input"><b>₹</b><input aria-label="Cash payment amount" type="number" min="0" step="any" value={cashAmount} onKeyDown={(event) => stepNumberInput(event, cashAmount, setCashAmount)} onChange={(event) => setCashAmount(limitDecimalPlaces(event.target.value))} placeholder="0.00" /></span></label>
+              <label><span>Online</span><span className="pos-money-input"><b>₹</b><input aria-label="Online payment amount" type="number" min="0" step="any" value={onlineAmount} onKeyDown={(event) => stepNumberInput(event, onlineAmount, setOnlineAmount)} onChange={(event) => setOnlineAmount(limitDecimalPlaces(event.target.value))} placeholder="0.00" /></span></label>
               <button className="pos-exact-cash" type="button" onClick={() => { setCashAmount(total.toFixed(2)); setOnlineAmount("0"); }}>Pay exact amount in cash</button>
               {paid > total && <p className="pos-overpayment">Payment is greater than the sale total.</p>}
               <div className="pos-balance"><span>{remaining >= 0 ? "Remaining balance" : "Overpaid"}</span><strong>{money(Math.abs(remaining))}</strong></div>
@@ -556,8 +557,8 @@ export default function POSPage({ shopId, sales, returns, onRefresh }: POSPagePr
               if (remainingQuantity <= 0 || !line.is_returnable) return null;
               const draft = returnDraft[Number(line.id)] ?? { quantity: "", reason: "", otherReason: "", restock: true };
               return <div className="pos-return-line" key={line.id}>
-                <div className="pos-return-item"><strong>{String(line.name)}</strong><small>{remainingQuantity} {String(line.unit_abbreviation ?? "units")} can be returned · {money(line.rate)} each</small></div>
-                <label><span>Qty</span><input type="number" min="0" max={remainingQuantity} step="0.01" value={draft.quantity} onChange={(event) => setReturnDraft((prev) => ({ ...prev, [Number(line.id)]: { ...draft, quantity: event.target.value } }))} /></label>
+                <div className="pos-return-item"><strong>{String(line.name)}</strong><small>{remainingQuantity.toFixed(2)} {String(line.unit_abbreviation ?? "units")} can be returned · {money(line.rate)} each</small></div>
+                <label><span>Qty</span><input type="number" min="0" max={remainingQuantity} step="any" value={draft.quantity} onKeyDown={(event) => stepNumberInput(event, draft.quantity, (quantity) => setReturnDraft((prev) => ({ ...prev, [Number(line.id)]: { ...draft, quantity } })))} onChange={(event) => setReturnDraft((prev) => ({ ...prev, [Number(line.id)]: { ...draft, quantity: limitDecimalPlaces(event.target.value) } }))} /></label>
                 <label><span>Reason</span><select value={draft.reason} onChange={(event) => {
                   const reason = event.target.value;
                   setReturnDraft((prev) => ({ ...prev, [Number(line.id)]: { ...draft, reason, restock: reason === "Expired" || reason === "Damaged" ? false : true } }));
@@ -589,8 +590,11 @@ export default function POSPage({ shopId, sales, returns, onRefresh }: POSPagePr
             {noBillCart.length > 0 && <div className="pos-no-bill-lines">
               {noBillCart.map((item) => <div className="pos-no-bill-line" key={item.item_id}>
                 <div className="pos-return-item"><strong>{item.name}</strong><small>{money(item.selling_price)} each · GST {item.gst_rate_percent}%</small></div>
-                <label><span>Qty</span><input type="number" min="0.01" step="0.01" value={item.quantity} onChange={(event) => {
-                  const quantity = asNumber(event.target.value);
+                <label><span>Qty</span><input type="number" min="0.01" step="any" value={item.quantity} onKeyDown={(event) => stepNumberInput(event, String(item.quantity), (value) => {
+                  const quantity = asNumber(value);
+                  setNoBillCart((previous) => previous.map((entry) => entry.item_id === item.item_id ? { ...entry, quantity } : entry).filter((entry) => entry.quantity > 0));
+                })} onChange={(event) => {
+                  const quantity = asNumber(limitDecimalPlaces(event.target.value));
                   setNoBillCart((previous) => previous.map((entry) => entry.item_id === item.item_id ? { ...entry, quantity } : entry).filter((entry) => entry.quantity > 0));
                 }} /></label>
                 <label><span>Reason</span><select value={item.reason} onChange={(event) => {
@@ -618,7 +622,7 @@ export default function POSPage({ shopId, sales, returns, onRefresh }: POSPagePr
         <div className="pos-dialog-backdrop" role="presentation">
           <section className="pos-dialog pos-payment-dialog panel" role="dialog" aria-modal="true" aria-labelledby="pos-payment-title">
             <div className="pos-panel-heading"><div><h2 id="pos-payment-title">Collect balance · {String(paymentSale.sale_number)}</h2><p>{money(paymentSale.balance_due)} remaining</p></div><button type="button" className="pos-dialog-close" onClick={() => setPaymentSale(null)} aria-label="Close payment">×</button></div>
-            <label className="pos-dialog-field"><span>Amount</span><input type="number" min="0.01" max={asNumber(paymentSale.balance_due)} step="0.01" value={paymentAmount} onChange={(event) => setPaymentAmount(event.target.value)} /></label>
+            <label className="pos-dialog-field"><span>Amount</span><input type="number" min="0.01" max={asNumber(paymentSale.balance_due)} step="any" value={paymentAmount} onKeyDown={(event) => stepNumberInput(event, paymentAmount, setPaymentAmount)} onChange={(event) => setPaymentAmount(limitDecimalPlaces(event.target.value))} /></label>
             <label className="pos-dialog-field"><span>Payment method</span><select value={paymentMethod} onChange={(event) => setPaymentMethod(event.target.value as "CASH" | "ONLINE")}><option value="CASH">Cash</option><option value="ONLINE">Online</option></select></label>
             {paymentMethod === "ONLINE" && <label className="pos-dialog-field"><span>Reference number <small>Optional</small></span><input value={paymentReference} onChange={(event) => setPaymentReference(event.target.value)} placeholder="Transaction ID" /></label>}
             <div className="pos-dialog-actions"><button type="button" className="button button-quiet" onClick={() => setPaymentSale(null)}>Cancel</button><button type="button" className="button button-primary" disabled={working || asNumber(paymentAmount) <= 0 || asNumber(paymentAmount) > asNumber(paymentSale.balance_due)} onClick={() => void collectPayment()}>{working ? "Recording…" : "Record payment"}</button></div>

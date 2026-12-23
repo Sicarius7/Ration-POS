@@ -443,7 +443,9 @@ def list_inventory(
             "available": format(on_hand, "f"),
             "stock_value": format(stock_value, "f"),
             "average_unit_cost": format(
-                (stock_value / on_hand).quantize(Decimal("0.0001"))
+                (stock_value / on_hand).quantize(
+                    Decimal("0.01"), rounding=ROUND_HALF_UP
+                )
                 if on_hand else Decimal(0),
                 "f",
             ),
@@ -601,14 +603,14 @@ def receive_bill_inventory(
         if value_amount < 0:
             raise DomainError("Previously received value exceeds the bill line cost", 409)
         unit_cost = (line_costs[bill_item.id] / bill_item.quantity).quantize(
-            Decimal("0.0001")
+            Decimal("0.01"), rounding=ROUND_HALF_UP
         )
         stock_quantity = (
             line.quantity_received * bill_item.purchase_conversion_factor
-        ).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+        ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         if stock_quantity <= 0:
             raise DomainError(
-                "Received quantity converts to less than the stock precision", 422
+                "Received quantity rounds to zero at two-decimal precision", 422
             )
         receipt_values[bill_item.id] = (unit_cost, value_amount, stock_quantity)
 
@@ -788,14 +790,14 @@ def create_inventory_action(
             )
             .with_for_update()
         )
-        on_hand = balance.on_hand if balance is not None else Decimal("0.0000")
+        on_hand = balance.on_hand if balance is not None else Decimal("0.00")
         stock_value = balance.stock_value if balance is not None else Decimal("0.00")
 
-        quantity_delta = Decimal("0.0000")
-        unit_cost = Decimal("0.0000")
+        quantity_delta = Decimal("0.00")
+        unit_cost = Decimal("0.00")
         value_amount = Decimal("0.00")
         if payload.action_type == InventoryActionType.MANUAL_RECEIPT:
-            unit_cost = line.unit_cost or Decimal("0.0000")
+            unit_cost = line.unit_cost or Decimal("0.00")
             value_amount = money(line.quantity * unit_cost)
             quantity_delta = line.quantity
             purchase_account_id = item.purchase_account_id or _system_account(
@@ -810,13 +812,15 @@ def create_inventory_action(
                             "Unit cost is not used when increasing existing stock",
                             422,
                         )
-                    unit_cost = (stock_value / on_hand).quantize(Decimal("0.0001"))
+                    unit_cost = (stock_value / on_hand).quantize(
+                        Decimal("0.01"), rounding=ROUND_HALF_UP
+                    )
                 elif line.unit_cost is not None:
                     unit_cost = line.unit_cost
                 elif item.cost_price is not None:
                     unit_cost = (
                         item.cost_price / item.purchase_conversion_factor
-                    ).quantize(Decimal("0.0001"))
+                    ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
                 else:
                     raise DomainError(
                         "A unit cost is required to increase stock when no cost is available",
@@ -836,7 +840,9 @@ def create_inventory_action(
                     else money(stock_value * line.quantity / on_hand)
                 )
                 if value_amount > 0:
-                    unit_cost = (value_amount / line.quantity).quantize(Decimal("0.0001"))
+                    unit_cost = (value_amount / line.quantity).quantize(
+                        Decimal("0.01"), rounding=ROUND_HALF_UP
+                    )
 
         action_item = InventoryActionItem(
             shop_id=shop_id,

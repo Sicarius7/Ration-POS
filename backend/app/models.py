@@ -372,7 +372,7 @@ class TaxCode(ShopScoped, Base):
     code: Mapped[str] = mapped_column(String(32), nullable=False)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     tax_type: Mapped[TaxType] = mapped_column(enum_column(TaxType, "tax_type"))
-    rate_percent: Mapped[Decimal] = mapped_column(Numeric(7, 4), nullable=False)
+    rate_percent: Mapped[Decimal] = mapped_column(Numeric(7, 2), nullable=False)
     account_id: Mapped[int | None] = mapped_column(Integer)
     is_active: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default=text("true")
@@ -438,10 +438,10 @@ class Item(ShopScoped, Base):
     category_id: Mapped[int | None] = mapped_column(Integer)
     brand_id: Mapped[int | None] = mapped_column(Integer)
     manufacturer_id: Mapped[int | None] = mapped_column(Integer)
-    length_cm: Mapped[Decimal | None] = mapped_column(Numeric(12, 3))
-    width_cm: Mapped[Decimal | None] = mapped_column(Numeric(12, 3))
-    height_cm: Mapped[Decimal | None] = mapped_column(Numeric(12, 3))
-    weight_kg: Mapped[Decimal | None] = mapped_column(Numeric(12, 4))
+    length_cm: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    width_cm: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    height_cm: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    weight_kg: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     item_type: Mapped[ItemType] = mapped_column(
         enum_column(ItemType, "item_type"),
         nullable=False,
@@ -451,11 +451,11 @@ class Item(ShopScoped, Base):
     unit_id: Mapped[int] = mapped_column(Integer, nullable=False)
     purchase_unit_id: Mapped[int] = mapped_column(Integer, nullable=False)
     purchase_conversion_factor: Mapped[Decimal] = mapped_column(
-        Numeric(18, 4), nullable=False, default=1, server_default=text("1")
+        Numeric(18, 2), nullable=False, default=1, server_default=text("1")
     )
     sku: Mapped[str | None] = mapped_column(String(80))
     gst_rate_percent: Mapped[Decimal] = mapped_column(
-        Numeric(7, 4), nullable=False, default=18, server_default=text("18")
+        Numeric(7, 2), nullable=False, default=18, server_default=text("18")
     )
     description: Mapped[str | None] = mapped_column(Text)
     sales_info_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
@@ -591,15 +591,15 @@ class PurchaseOrderItem(ShopScoped, Base):
     item_id: Mapped[int] = mapped_column(Integer, nullable=False)
     purchase_unit_id: Mapped[int] = mapped_column(Integer, nullable=False)
     purchase_conversion_factor: Mapped[Decimal] = mapped_column(
-        Numeric(18, 4), nullable=False, default=1, server_default=text("1")
+        Numeric(18, 2), nullable=False, default=1, server_default=text("1")
     )
     account_id: Mapped[int] = mapped_column(Integer, nullable=False)
-    quantity: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
+    quantity: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
     received_qty: Mapped[Decimal] = mapped_column(
-        Numeric(18, 4), nullable=False, default=0, server_default=text("0")
+        Numeric(18, 2), nullable=False, default=0, server_default=text("0")
     )
-    rate: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
-    discount_percent: Mapped[Decimal] = mapped_column(Numeric(7, 4), nullable=False, default=0)
+    rate: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
+    discount_percent: Mapped[Decimal] = mapped_column(Numeric(7, 2), nullable=False, default=0)
     tax_code_id: Mapped[int | None] = mapped_column(Integer)
     gst_rate_percent: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
     line_amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
@@ -661,12 +661,12 @@ class PurchaseReceiveItem(ShopScoped, Base):
     purchase_order_id: Mapped[int] = mapped_column(Integer, nullable=False)
     purchase_order_item_id: Mapped[int] = mapped_column(Integer, nullable=False)
     item_id: Mapped[int] = mapped_column(Integer, nullable=False)
-    ordered_qty: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
-    already_received_qty: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
+    ordered_qty: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
+    already_received_qty: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
     in_transit_qty: Mapped[Decimal] = mapped_column(
-        Numeric(18, 4), nullable=False, default=0, server_default=text("0")
+        Numeric(18, 2), nullable=False, default=0, server_default=text("0")
     )
-    quantity_to_receive: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
+    quantity_to_receive: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
 
 
 class InventoryBalance(Base):
@@ -681,7 +681,7 @@ class InventoryBalance(Base):
     shop_id: Mapped[int] = mapped_column(ForeignKey("shop_details.id"), nullable=False)
     item_id: Mapped[int] = mapped_column(Integer, nullable=False)
     on_hand: Mapped[Decimal] = mapped_column(
-        Numeric(18, 4), nullable=False, default=0, server_default=text("0")
+        Numeric(18, 2), nullable=False, default=0, server_default=text("0")
     )
     stock_value: Mapped[Decimal] = mapped_column(
         Numeric(18, 2), nullable=False, default=0, server_default=text("0")
@@ -707,7 +707,7 @@ class InventoryMovement(Base):
     source_id: Mapped[int] = mapped_column(Integer, nullable=False)
     source_line_id: Mapped[int] = mapped_column(Integer, nullable=False)
     kind: Mapped[MovementKind] = mapped_column(enum_column(MovementKind, "movement_kind"))
-    quantity_delta: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
+    quantity_delta: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
     value_delta: Mapped[Decimal] = mapped_column(
         Numeric(18, 2), nullable=False, default=0, server_default=text("0")
     )
@@ -790,12 +790,12 @@ class BillItem(ShopScoped, Base):
     item_id: Mapped[int | None] = mapped_column(Integer)
     purchase_unit_id: Mapped[int | None] = mapped_column(Integer)
     purchase_conversion_factor: Mapped[Decimal] = mapped_column(
-        Numeric(18, 4), nullable=False, default=1, server_default=text("1")
+        Numeric(18, 2), nullable=False, default=1, server_default=text("1")
     )
     account_id: Mapped[int] = mapped_column(Integer, nullable=False)
-    quantity: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
-    rate: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
-    discount_percent: Mapped[Decimal] = mapped_column(Numeric(7, 4), nullable=False, default=0)
+    quantity: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
+    rate: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
+    discount_percent: Mapped[Decimal] = mapped_column(Numeric(7, 2), nullable=False, default=0)
     tax_code_id: Mapped[int | None] = mapped_column(Integer)
     gst_rate_percent: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
     line_amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
@@ -837,9 +837,9 @@ class BillInventoryReceiptItem(ShopScoped, Base):
     receipt_id: Mapped[int] = mapped_column(Integer, nullable=False)
     bill_item_id: Mapped[int] = mapped_column(Integer, nullable=False)
     item_id: Mapped[int] = mapped_column(Integer, nullable=False)
-    quantity_received: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
+    quantity_received: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
     unit_cost: Mapped[Decimal] = mapped_column(
-        Numeric(18, 4), nullable=False, default=0, server_default=text("0")
+        Numeric(18, 2), nullable=False, default=0, server_default=text("0")
     )
     value_amount: Mapped[Decimal] = mapped_column(
         Numeric(18, 2), nullable=False, default=0, server_default=text("0")
@@ -903,9 +903,9 @@ class InventoryActionItem(ShopScoped, Base):
     )
     action_id: Mapped[int] = mapped_column(Integer, nullable=False)
     item_id: Mapped[int] = mapped_column(Integer, nullable=False)
-    quantity: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
+    quantity: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
     unit_cost: Mapped[Decimal] = mapped_column(
-        Numeric(18, 4), nullable=False, default=0, server_default=text("0")
+        Numeric(18, 2), nullable=False, default=0, server_default=text("0")
     )
     value_amount: Mapped[Decimal] = mapped_column(
         Numeric(18, 2), nullable=False, default=0, server_default=text("0")
@@ -981,12 +981,12 @@ class VendorCreditItem(ShopScoped, Base):
     item_id: Mapped[int | None] = mapped_column(Integer)
     purchase_unit_id: Mapped[int | None] = mapped_column(Integer)
     purchase_conversion_factor: Mapped[Decimal] = mapped_column(
-        Numeric(18, 4), nullable=False, default=1, server_default=text("1")
+        Numeric(18, 2), nullable=False, default=1, server_default=text("1")
     )
     account_id: Mapped[int] = mapped_column(Integer, nullable=False)
-    quantity: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
-    rate: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
-    discount_percent: Mapped[Decimal] = mapped_column(Numeric(7, 4), nullable=False, default=0, server_default=text("0"))
+    quantity: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
+    rate: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
+    discount_percent: Mapped[Decimal] = mapped_column(Numeric(7, 2), nullable=False, default=0, server_default=text("0"))
     tax_code_id: Mapped[int | None] = mapped_column(Integer)
     gst_rate_percent: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
     line_amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
@@ -1077,12 +1077,12 @@ class POSSaleItem(ShopScoped, Base):
     sale_id: Mapped[int] = mapped_column(Integer, nullable=False)
     item_id: Mapped[int] = mapped_column(Integer, nullable=False)
     sales_account_id: Mapped[int] = mapped_column(Integer, nullable=False)
-    quantity: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
+    quantity: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
     rate: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
-    gst_rate_percent: Mapped[Decimal] = mapped_column(Numeric(7, 4), nullable=False)
+    gst_rate_percent: Mapped[Decimal] = mapped_column(Numeric(7, 2), nullable=False)
     line_amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
     tax_amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
-    unit_cost: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False, default=0)
+    unit_cost: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
 
 
 class POSPayment(ShopScoped, Base):
@@ -1145,14 +1145,14 @@ class POSReturnItem(ShopScoped, Base):
     sale_item_id: Mapped[int | None] = mapped_column(Integer)
     item_id: Mapped[int] = mapped_column(Integer, nullable=False)
     sales_account_id: Mapped[int] = mapped_column(Integer, nullable=False)
-    quantity: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
+    quantity: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
     reason: Mapped[str] = mapped_column(String(250), nullable=False)
     restock: Mapped[bool] = mapped_column(Boolean, nullable=False)
     rate: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
-    gst_rate_percent: Mapped[Decimal] = mapped_column(Numeric(7, 4), nullable=False)
+    gst_rate_percent: Mapped[Decimal] = mapped_column(Numeric(7, 2), nullable=False)
     line_amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
     tax_amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
-    unit_cost: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
+    unit_cost: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
 
 
 class BillCreditAllocation(Base):

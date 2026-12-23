@@ -105,5 +105,7 @@ def next_document_number(
     return f"{prefix}-{number:06d}"
 
 
-def decimal_value(value: Decimal | int | float | str) -> Decimal:
+def decimal_value(value: Decimal | int | str) -> Decimal:
+    if isinstance(value, float):
+        raise TypeError("Float values are not supported for decimal calculations")
     return value if isinstance(value, Decimal) else Decimal(str(value))
