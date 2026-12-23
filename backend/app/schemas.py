@@ -12,6 +12,7 @@ from app.models import (
     DiscountScope,
     InventoryActionType,
     ItemType,
+    POSPaymentMethod,
     PaymentTerms,
     TaxLevel,
 )
@@ -424,6 +425,108 @@ class InventoryActionInput(APIModel):
             InventoryActionType.WRITE_OFF,
         ) and any(line.from_quarantine for line in self.lines):
             raise ValueError("from_quarantine is only used for returns and write-offs")
+        return self
+
+
+class POSSaleLineInput(APIModel):
+    item_id: int
+    quantity: Decimal = Field(gt=0, max_digits=18, decimal_places=4)
+
+
+class POSSaleInput(APIModel):
+    sale_date: date
+    customer_name: str | None = Field(default=None, max_length=160)
+    customer_phone: str | None = Field(default=None, max_length=32)
+    lines: list[POSSaleLineInput] = Field(min_length=1)
+
+    @field_validator("customer_name", "customer_phone")
+    @classmethod
+    def normalize_customer_details(cls, value: str | None) -> str | None:
+        cleaned = value.strip() if value else None
+        return cleaned or None
+
+    @model_validator(mode="after")
+    def validate_unique_items(self) -> POSSaleInput:
+        item_ids = [line.item_id for line in self.lines]
+        if len(item_ids) != len(set(item_ids)):
+            raise ValueError("An item may appear only once in a sale")
+        return self
+
+
+class POSPaymentInput(APIModel):
+    method: POSPaymentMethod
+    amount: Decimal = Field(gt=0, max_digits=18, decimal_places=2)
+    reference_number: str | None = Field(default=None, max_length=100)
+
+    @field_validator("reference_number")
+    @classmethod
+    def normalize_reference(cls, value: str | None) -> str | None:
+        cleaned = value.strip() if value else None
+        return cleaned or None
+
+
+class POSSaleCompleteInput(APIModel):
+    payments: list[POSPaymentInput] = Field(default_factory=list, max_length=2)
+
+    @model_validator(mode="after")
+    def validate_payment_methods(self) -> POSSaleCompleteInput:
+        methods = [payment.method for payment in self.payments]
+        if len(methods) != len(set(methods)):
+            raise ValueError("Provide one payment amount per payment method")
+        return self
+
+
+class POSReturnLineInput(APIModel):
+    sale_item_id: int
+    quantity: Decimal = Field(gt=0, max_digits=18, decimal_places=4)
+    reason: str = Field(min_length=1, max_length=250)
+    restock: bool = True
+
+    @field_validator("reason")
+    @classmethod
+    def normalize_return_reason(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Return reason cannot be blank")
+        return cleaned
+
+
+class POSReturnInput(APIModel):
+    return_date: date
+    lines: list[POSReturnLineInput] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def validate_unique_sale_items(self) -> POSReturnInput:
+        sale_item_ids = [line.sale_item_id for line in self.lines]
+        if len(sale_item_ids) != len(set(sale_item_ids)):
+            raise ValueError("A sale item may appear only once in a return")
+        return self
+
+
+class POSUnlinkedReturnLineInput(APIModel):
+    item_id: int
+    quantity: Decimal = Field(gt=0, max_digits=18, decimal_places=4)
+    reason: str = Field(min_length=1, max_length=250)
+    restock: bool = True
+
+    @field_validator("reason")
+    @classmethod
+    def normalize_return_reason(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Return reason cannot be blank")
+        return cleaned
+
+
+class POSUnlinkedReturnInput(APIModel):
+    return_date: date
+    lines: list[POSUnlinkedReturnLineInput] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def validate_unique_items(self) -> POSUnlinkedReturnInput:
+        item_ids = [line.item_id for line in self.lines]
+        if len(item_ids) != len(set(item_ids)):
+            raise ValueError("An item may appear only once in a return")
         return self
 
 

@@ -105,6 +105,17 @@ class PaymentStatus(StrEnum):
     VOID = "VOID"
 
 
+class POSSaleStatus(StrEnum):
+    DRAFT = "DRAFT"
+    COMPLETED = "COMPLETED"
+    VOID = "VOID"
+
+
+class POSPaymentMethod(StrEnum):
+    CASH = "CASH"
+    ONLINE = "ONLINE"
+
+
 class VendorCreditStatus(StrEnum):
     DRAFT = "DRAFT"
     OPEN = "OPEN"
@@ -978,6 +989,136 @@ class PaymentMade(ShopScoped, Base):
     paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class POSSale(ShopScoped, Base):
+    __tablename__ = "pos_sales"
+    __table_args__ = (
+        UniqueConstraint("shop_id", "id"),
+        UniqueConstraint("shop_id", "sale_number"),
+        ForeignKeyConstraint(
+            ["shop_id", "journal_entry_id"], ["journal_entries.shop_id", "journal_entries.id"]
+        ),
+        CheckConstraint(
+            "sub_total >= 0 AND tax_amount >= 0 AND total >= 0 "
+            "AND balance_due >= 0 AND balance_due <= total",
+            name="ck_pos_sale_amounts",
+        ),
+        Index("ix_pos_sales_shop_status", "shop_id", "status"),
+    )
+
+    sale_number: Mapped[str] = mapped_column(String(40), nullable=False)
+    sale_date: Mapped[date] = mapped_column(Date, nullable=False)
+    customer_name: Mapped[str | None] = mapped_column(String(160))
+    customer_phone: Mapped[str | None] = mapped_column(String(32))
+    sub_total: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
+    tax_amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
+    total: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
+    balance_due: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
+    status: Mapped[POSSaleStatus] = mapped_column(
+        enum_column(POSSaleStatus, "pos_sale_status"),
+        nullable=False,
+        default=POSSaleStatus.DRAFT,
+        server_default=text("'DRAFT'"),
+    )
+    journal_entry_id: Mapped[int | None] = mapped_column(Integer)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class POSSaleItem(ShopScoped, Base):
+    __tablename__ = "pos_sale_items"
+    __table_args__ = (
+        UniqueConstraint("shop_id", "id"),
+        UniqueConstraint("shop_id", "sale_id", "item_id"),
+        ForeignKeyConstraint(["shop_id", "sale_id"], ["pos_sales.shop_id", "pos_sales.id"]),
+        ForeignKeyConstraint(["shop_id", "item_id"], ["items.shop_id", "items.id"]),
+        ForeignKeyConstraint(["shop_id", "sales_account_id"], ["accounts.shop_id", "accounts.id"]),
+        CheckConstraint("quantity > 0 AND rate >= 0", name="ck_pos_sale_item_quantity_rate"),
+        CheckConstraint(
+            "gst_rate_percent >= 0 AND gst_rate_percent <= 100",
+            name="ck_pos_sale_item_gst_rate",
+        ),
+    )
+
+    sale_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    item_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    sales_account_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    quantity: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
+    rate: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
+    gst_rate_percent: Mapped[Decimal] = mapped_column(Numeric(7, 4), nullable=False)
+    line_amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
+    tax_amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
+    unit_cost: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False, default=0)
+
+
+class POSPayment(ShopScoped, Base):
+    __tablename__ = "pos_payments"
+    __table_args__ = (
+        UniqueConstraint("shop_id", "id"),
+        ForeignKeyConstraint(["shop_id", "sale_id"], ["pos_sales.shop_id", "pos_sales.id"]),
+        ForeignKeyConstraint(["shop_id", "account_id"], ["accounts.shop_id", "accounts.id"]),
+        CheckConstraint("amount > 0", name="ck_pos_payment_amount_positive"),
+    )
+
+    sale_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    method: Mapped[POSPaymentMethod] = mapped_column(
+        enum_column(POSPaymentMethod, "pos_payment_method"), nullable=False
+    )
+    account_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
+    paid_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    reference_number: Mapped[str | None] = mapped_column(String(100))
+
+
+class POSReturn(ShopScoped, Base):
+    __tablename__ = "pos_returns"
+    __table_args__ = (
+        UniqueConstraint("shop_id", "id"),
+        UniqueConstraint("shop_id", "return_number"),
+        ForeignKeyConstraint(["shop_id", "sale_id"], ["pos_sales.shop_id", "pos_sales.id"]),
+        ForeignKeyConstraint(
+            ["shop_id", "journal_entry_id"], ["journal_entries.shop_id", "journal_entries.id"]
+        ),
+        CheckConstraint(
+            "total > 0 AND refund_amount >= 0 AND balance_adjusted >= 0 "
+            "AND refund_amount + balance_adjusted = total",
+            name="ck_pos_return_amounts",
+        ),
+    )
+
+    sale_id: Mapped[int | None] = mapped_column(Integer)
+    return_number: Mapped[str] = mapped_column(String(40), nullable=False)
+    return_date: Mapped[date] = mapped_column(Date, nullable=False)
+    total: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
+    refund_amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
+    balance_adjusted: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
+    journal_entry_id: Mapped[int | None] = mapped_column(Integer)
+
+
+class POSReturnItem(ShopScoped, Base):
+    __tablename__ = "pos_return_items"
+    __table_args__ = (
+        UniqueConstraint("shop_id", "id"),
+        ForeignKeyConstraint(["shop_id", "return_id"], ["pos_returns.shop_id", "pos_returns.id"]),
+        ForeignKeyConstraint(["shop_id", "sale_item_id"], ["pos_sale_items.shop_id", "pos_sale_items.id"]),
+        ForeignKeyConstraint(["shop_id", "item_id"], ["items.shop_id", "items.id"]),
+        ForeignKeyConstraint(["shop_id", "sales_account_id"], ["accounts.shop_id", "accounts.id"]),
+        CheckConstraint("quantity > 0", name="ck_pos_return_item_quantity_positive"),
+        CheckConstraint("line_amount >= 0 AND tax_amount >= 0", name="ck_pos_return_item_amounts"),
+    )
+
+    return_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    sale_item_id: Mapped[int | None] = mapped_column(Integer)
+    item_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    sales_account_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    quantity: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
+    reason: Mapped[str] = mapped_column(String(250), nullable=False)
+    restock: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    rate: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
+    gst_rate_percent: Mapped[Decimal] = mapped_column(Numeric(7, 4), nullable=False)
+    line_amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
+    tax_amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
+    unit_cost: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
+
+
 class BillCreditAllocation(Base):
     __tablename__ = "bill_credit_allocations"
     __table_args__ = (
@@ -1092,7 +1233,7 @@ class JournalLine(Base):
     )
     id: Mapped[int] = mapped_column(primary_key=True)
     shop_id: Mapped[int] = mapped_column(ForeignKey("shop_details.id"), nullable=False)
-    journal_entry_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    journal_entry_id: Mapped[int | None] = mapped_column(Integer)
     account_id: Mapped[int] = mapped_column(Integer, nullable=False)
     debit: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
     credit: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)

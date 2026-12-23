@@ -2,7 +2,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import IntegrityError
 
-from app.api import attachments, inventory, items, masters, payables, purchasing
+from app.api import attachments, inventory, items, masters, payables, pos, purchasing
 from app.core.config import settings
 from app.services.common import DomainError
 
@@ -17,6 +17,7 @@ for router in (
     items.router,
     purchasing.router,
     payables.router,
+    pos.router,
     inventory.router,
     attachments.router,
 ):

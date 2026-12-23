@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useId, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { api, dateLabel, json, money, shopPath, text, type Row } from "./api";
+import POSPage from "./POSPage";
 
-type Screen = "overview" | "items" | "inventory" | "stock-add" | "stock-quarantine" | "stock-returns" | "stock-writeoffs" | "orders" | "receives" | "bills" | "payments" | "credits" | "directory" | "master-data";
+type Screen = "overview" | "pos" | "items" | "inventory" | "stock-add" | "stock-quarantine" | "stock-returns" | "stock-writeoffs" | "orders" | "receives" | "bills" | "payments" | "credits" | "directory" | "master-data";
 type StockActionType = "MANUAL_RECEIPT" | "QUARANTINE" | "RELEASE" | "SUPPLIER_RETURN" | "WRITE_OFF";
 type ModalKind = "shop" | "item" | "vendor" | "order" | "receive" | "bill" | "payment" | "apply-credit" | "credit" | "advance" | "refund-advance" | "address" | "master-category" | "master-brand" | "master-manufacturer" | "master-unit" | "master-account" | "master-tax" | "master-shipment-preference" | null;
 type MasterCollection = "vendors" | "manufacturers" | "brands" | "categories" | "units" | "accounts" | "taxCodes" | "shipmentPreferences";
@@ -28,6 +29,8 @@ type DataSet = {
   bills: Row[];
   inventory: Row[];
   inventoryActions: Row[];
+  posSales: Row[];
+  posReturns: Row[];
   payments: Row[];
   credits: Row[];
 };
@@ -37,11 +40,12 @@ const emptyData: DataSet = {
   brands: [], manufacturers: [], units: [], shipmentPreferences: [],
   archivedMasters: { vendors: [], manufacturers: [], brands: [], categories: [], units: [], accounts: [], taxCodes: [], shipmentPreferences: [] },
   taxCodes: [], orders: [], receives: [], bills: [], inventory: [], inventoryActions: [],
-  payments: [], credits: [],
+  posSales: [], posReturns: [], payments: [], credits: [],
 };
 
 const navigation: { id: Screen; label: string; icon: string; group: string }[] = [
   { id: "overview", label: "Overview", icon: "grid", group: "Workspace" },
+  { id: "pos", label: "POS Checkout", icon: "receipt", group: "Workspace" },
   { id: "items", label: "Items", icon: "box", group: "Workspace" },
   { id: "inventory", label: "Overview", icon: "grid", group: "Stock Management" },
   { id: "stock-add", label: "Add stock", icon: "plus", group: "Stock Management" },
@@ -192,7 +196,7 @@ function App() {
       localStorage.setItem("ration-shop-id", String(chosen));
       const base = shopPath(chosen);
       const [items, archivedItems, vendors, accounts, addresses, categories, brands, manufacturers, units, shipmentPreferences, taxCodes,
-        orders, receives, bills, payments, credits, inventory, inventoryActions, archivedVendors, archivedManufacturers, archivedBrands, archivedCategories,
+        orders, receives, bills, payments, credits, inventory, inventoryActions, posSales, posReturns, archivedVendors, archivedManufacturers, archivedBrands, archivedCategories,
         archivedUnits, archivedAccounts, archivedShipmentPreferences, archivedTaxCodes] = await Promise.all([
         api<Row[]>(`${base}/items?limit=200`),
         api<Row[]>(`${base}/items?archived=true&limit=200`),
@@ -212,6 +216,8 @@ function App() {
         api<Row[]>(`${base}/vendor-credits?limit=200`),
         api<Row[]>(`${base}/inventory?limit=200`),
         api<Row[]>(`${base}/inventory/actions?limit=200`),
+        api<Row[]>(`${base}/pos/sales?limit=200`),
+        api<Row[]>(`${base}/pos/returns`),
         api<Row[]>(`${base}/masters/vendors?archived=true&limit=200`),
         api<Row[]>(`${base}/masters/manufacturers?archived=true&limit=200`),
         api<Row[]>(`${base}/masters/brands?archived=true&limit=200`),
@@ -225,7 +231,7 @@ function App() {
         const archivedGstTaxCodes = archivedTaxCodes.filter((taxCode) => taxCode.tax_type === "GST");
       setData({ shops, items, archivedItems, vendors, accounts, addresses, categories, brands, manufacturers, units, shipmentPreferences,
           archivedMasters: { vendors: archivedVendors, manufacturers: archivedManufacturers, brands: archivedBrands, categories: archivedCategories, units: archivedUnits, accounts: archivedAccounts, shipmentPreferences: archivedShipmentPreferences, taxCodes: archivedGstTaxCodes },
-          taxCodes: gstTaxCodes, orders, receives, bills, payments, credits, inventory, inventoryActions });
+          taxCodes: gstTaxCodes, orders, receives, bills, payments, credits, inventory, inventoryActions, posSales, posReturns });
     } catch (caught) {
       const message = caught instanceof Error ? caught.message : "Could not load workspace data";
       setError(message === "Internal Server Error"
@@ -306,6 +312,7 @@ function App() {
   };
   const actions: Record<Screen, { label: string; kind: typeof modal } | null> = {
     overview: { label: "New purchase order", kind: "order" },
+    pos: null,
     items: { label: "Add item", kind: "item" },
     inventory: null,
     "stock-add": null,
@@ -388,7 +395,7 @@ function App() {
             <div className="breadcrumbs"><span>{selectedNav?.group ?? "Workspace"}</span><Icon name="chevron" size={14} /><strong>{pageTitle}</strong></div>
           </div>
           <div className="topbar-tools">
-            {!pageForm && <label className="global-search"><Icon name="search" size={17} /><input placeholder="Search this page..." value={search} onChange={(event) => setSearch(event.target.value)} /><kbd>⌘ K</kbd></label>}
+            {!pageForm && screen !== "pos" && <label className="global-search"><Icon name="search" size={17} /><input placeholder="Search this page..." value={search} onChange={(event) => setSearch(event.target.value)} /><kbd>⌘ K</kbd></label>}
             <button className="icon-btn notification-btn" aria-label="Notifications"><Icon name="bell" /><i /></button>
             <span className="topbar-divider" />
             <div className="topbar-date"><span className="today-dot" />{new Intl.DateTimeFormat("en-IN", { weekday: "short", day: "2-digit", month: "short" }).format(new Date())}</div>
@@ -415,6 +422,7 @@ function App() {
                   </div>
                 </div>
                 {screen === "overview" && <Dashboard data={data} counts={counts} navigate={navigate} openModal={openModal} />}
+                {screen === "pos" && <POSPage key={shopId} shopId={shopId} sales={data.posSales} returns={data.posReturns} onRefresh={() => refresh(shopId)} />}
                 {screen === "items" && <ItemsPage data={data} archivedItems={data.archivedItems} search={search} onView={(title, row) => setDetailRecord({ title, row })} onEdit={(item) => {
                   setError("");
                   setEditingItem(item);
@@ -546,7 +554,7 @@ function App() {
 
 function subtitleFor(screen: Screen) {
   const descriptions: Record<Screen, string> = {
-    overview: "", items: "Your goods catalog, organized and ready for every purchase.", inventory: "Stock on hand, quarantine, and moving weighted-average valuation.", "stock-add": "Add stock manually or receive catalog items from vendor bills.", "stock-quarantine": "Move available units into quarantine for inspection.", "stock-returns": "Record physical stock returns to suppliers and track the associated clearing balance.", "stock-writeoffs": "Write off damaged or expired stock to Inventory Loss / Damaged Goods.", orders: "Create orders, track delivery, and keep your vendor commitments clear.",
+    overview: "", pos: "Scan products, take payment, and keep the checkout moving.", items: "Your goods catalog, organized and ready for every purchase.", inventory: "Stock on hand, quarantine, and moving weighted-average valuation.", "stock-add": "Add stock manually or receive catalog items from vendor bills.", "stock-quarantine": "Move available units into quarantine for inspection.", "stock-returns": "Record physical stock returns to suppliers and track the associated clearing balance.", "stock-writeoffs": "Write off damaged or expired stock to Inventory Loss / Damaged Goods.", orders: "Create orders, track delivery, and keep your vendor commitments clear.",
     receives: "Record partial deliveries without changing stock.", bills: "Track vendor invoices, balances, and what needs attention.", payments: "Track outgoing payments and bill settlement adjustments together.", credits: "Credit notes and advanced payments available to settle bills.", directory: "The people and places behind your purchasing workflow.", "master-data": "Manage the shared records used across your shop.",
   };
   return descriptions[screen];
