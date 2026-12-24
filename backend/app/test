@@ -1,0 +1,11 @@
+Alert Functionalities
+    - low stock
+    - stock getting expired (due in a month)
+    - bill payments due date (due in a week)
+    
+Add MRP option (Optional)
+
+changes ui
+    - all select boxes should be searchable (must have search box when dropdown open)
+    - add option to add photos on bills/bills payment
+    - 

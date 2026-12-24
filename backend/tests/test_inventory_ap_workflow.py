@@ -111,11 +111,41 @@ def _create_po(client, context):
     return sent.json()
 
 
-def test_partial_receives_update_po_without_changing_stock(client):
+def test_item_vendor_and_address_changes_are_audited(client):
+    context = _create_shop_vendor_item(client)
+    base = f"/api/v1/shops/{context['shop_id']}/audit-logs"
+
+    for entity_type, entity_id, changed_field, expected_value in (
+        ("ITEM", context["item_id"], "name", "Rice"),
+        ("VENDOR", context["vendor_id"], "name", "Wholesale Vendor"),
+        ("ADDRESS", context["address_id"], "label", "Receiving"),
+    ):
+        response = client.get(
+            base, params={"entity_type": entity_type, "entity_id": entity_id}
+        )
+        assert response.status_code == 200, response.text
+        entries = response.json()
+        created = next(entry for entry in entries if entry["action"] == "CREATED")
+        assert created["entity_type"] == entity_type
+        assert created["actor"] == "SYSTEM"
+        assert created["created_at"]
+        assert created["changes"][changed_field]["new"] == expected_value
+
+
+def test_partial_receives_update_inventory_and_reverse_stock_on_cancel(client):
     context = _create_shop_vendor_item(client)
     po = _create_po(client, context)
     po_line_id = po["lines"][0]["id"]
     shop_id = context["shop_id"]
+    opening = client.post(
+        f"/api/v1/shops/{shop_id}/inventory/opening-balances",
+        json={"lines": [{
+            "item_id": context["item_id"],
+            "quantity": "3",
+            "unit_cost": "5",
+        }]},
+    )
+    assert opening.status_code == 201, opening.text
 
     attachment = client.post(
         f"/api/v1/shops/{shop_id}/documents/purchase_order/{po['id']}/attachments",
@@ -139,12 +169,6 @@ def test_partial_receives_update_po_without_changing_stock(client):
     )
     assert receive.status_code == 201, receive.text
     receive_id = receive.json()["id"]
-    db = client.app.state.test_sessions()
-    try:
-        db.add(InventoryBalance(shop_id=shop_id, item_id=context["item_id"], on_hand=Decimal("3")))
-        db.commit()
-    finally:
-        db.close()
     posted = client.post(
         f"/api/v1/shops/{shop_id}/purchase-receives/{receive_id}/receive"
     )
@@ -160,9 +184,20 @@ def test_partial_receives_update_po_without_changing_stock(client):
             )
         )
         po_row = db.scalar(select(PurchaseOrder).where(PurchaseOrder.id == po["id"]))
-        assert balance.on_hand == Decimal("3.0000")
+        movements = db.scalars(
+            select(InventoryMovement).where(
+                InventoryMovement.shop_id == shop_id,
+                InventoryMovement.source_type == "PURCHASE_RECEIVE",
+                InventoryMovement.source_id == receive_id,
+                InventoryMovement.kind == MovementKind.RECEIPT,
+            )
+        ).all()
+        assert balance.on_hand == Decimal("10.0000")
+        assert balance.stock_value == Decimal("85.00")
         assert po_row.status == PurchaseOrderStatus.PARTIALLY_RECEIVED
-        assert db.scalars(select(InventoryMovement)).all() == []
+        assert len(movements) == 1
+        assert movements[0].quantity_delta == Decimal("7.0000")
+        assert movements[0].value_delta == Decimal("70.00")
     finally:
         db.close()
 
@@ -192,51 +227,168 @@ def test_partial_receives_update_po_without_changing_stock(client):
         movements = db.scalars(
             select(InventoryMovement).where(
                 InventoryMovement.shop_id == shop_id,
+                InventoryMovement.source_type == "PURCHASE_RECEIVE",
                 InventoryMovement.source_id == receive_id,
+            )
+        ).all()
+        journals = db.scalars(
+            select(JournalEntry).where(
+                JournalEntry.shop_id == shop_id,
+                JournalEntry.source_type == "PURCHASE_RECEIVE",
+                JournalEntry.source_id == receive_id,
             )
         ).all()
         po_row = db.scalar(select(PurchaseOrder).where(PurchaseOrder.id == po["id"]))
         assert balance.on_hand == Decimal("3.0000")
-        assert movements == []
+        assert balance.stock_value == Decimal("15.00")
+        assert len(movements) == 2
+        assert sum((movement.quantity_delta for movement in movements), Decimal(0)) == Decimal("0")
+        assert {entry.kind for entry in journals} == {
+            JournalKind.ORIGINAL,
+            JournalKind.REVERSAL,
+        }
         assert po_row.status == PurchaseOrderStatus.SENT
         assert client.get(f"/api/v1/shops/{shop_id}/purchase-orders/{po['id']}").json()["lines"][0]["received_qty"] == "0.00"
     finally:
         db.close()
 
+    po_logs = client.get(
+        f"/api/v1/shops/{shop_id}/audit-logs",
+        params={"entity_type": "PURCHASE_ORDER", "entity_id": po["id"]},
+    )
+    assert po_logs.status_code == 200, po_logs.text
+    po_history = po_logs.json()
+    assert {entry["action"] for entry in po_history} >= {
+        "CREATED", "SENT", "RECEIVED", "CANCELLED",
+    }
+    receive_cancel = next(
+        entry for entry in po_history
+        if entry["entity_type"] == "PURCHASE_RECEIVE"
+        and entry["entity_id"] == receive_id
+        and entry["action"] == "CANCELLED"
+    )
+    assert receive_cancel["actor"] == "SYSTEM"
+    assert receive_cancel["created_at"]
+    assert receive_cancel["changes"]["status"] == {
+        "old": "RECEIVED",
+        "new": "CANCELLED",
+    }
+    receive_logs = client.get(
+        f"/api/v1/shops/{shop_id}/audit-logs",
+        params={"entity_type": "PURCHASE_RECEIVE", "entity_id": receive_id},
+    )
+    assert receive_logs.status_code == 200, receive_logs.text
+    assert all(entry["entity_type"] == "PURCHASE_RECEIVE" for entry in receive_logs.json())
 
-def test_cancelling_legacy_receipt_preserves_inventory_history(client):
+
+def test_purchase_receipts_convert_units_and_value_discounts(client):
+    context = _create_shop_vendor_item(client)
+    shop_id = context["shop_id"]
+    base = f"/api/v1/shops/{shop_id}"
+    units = client.get(f"{base}/masters/units").json()
+    stock_unit_id = next(unit["id"] for unit in units if unit["abbreviation"] == "kg")
+    purchase_unit_id = next(unit["id"] for unit in units if unit["abbreviation"] == "bag")
+    item = client.post(
+        f"{base}/items",
+        json={
+            "name": "Bagged rice",
+            "unit_id": stock_unit_id,
+            "purchase_unit_id": purchase_unit_id,
+            "purchase_conversion_factor": "25",
+            "purchase_info_enabled": True,
+            "cost_price": "250",
+            "purchase_account_id": context["purchase_account_id"],
+        },
+    )
+    assert item.status_code == 201, item.text
+    po = client.post(
+        f"{base}/purchase-orders",
+        json={
+            "vendor_id": context["vendor_id"],
+            "delivery_address_id": context["address_id"],
+            "order_date": "2026-12-01",
+            "tax_level": "ITEM",
+            "discount_scope": "ITEM",
+            "lines": [{
+                "item_id": item.json()["id"],
+                "account_id": context["purchase_account_id"],
+                "quantity": "3",
+                "rate": "250",
+                "discount_percent": "10",
+            }],
+        },
+    )
+    assert po.status_code == 201, po.text
+    po = client.post(f"{base}/purchase-orders/{po.json()['id']}/send").json()
+    po_line_id = po["lines"][0]["id"]
+
+    first = client.post(
+        f"{base}/purchase-receives",
+        json={
+            "purchase_order_id": po["id"],
+            "received_date": "2026-12-02",
+            "lines": [{"purchase_order_item_id": po_line_id, "quantity_to_receive": "1"}],
+        },
+    )
+    assert first.status_code == 201, first.text
+    posted_first = client.post(f"{base}/purchase-receives/{first.json()['id']}/receive")
+    assert posted_first.status_code == 200, posted_first.text
+    stock = next(row for row in client.get(f"{base}/inventory").json() if row["item_id"] == item.json()["id"])
+    assert Decimal(stock["on_hand"]) == Decimal("25.0000")
+    assert Decimal(stock["stock_value"]) == Decimal("225.00")
+
+    second = client.post(
+        f"{base}/purchase-receives",
+        json={
+            "purchase_order_id": po["id"],
+            "received_date": "2026-12-03",
+            "lines": [{"purchase_order_item_id": po_line_id, "quantity_to_receive": "2"}],
+        },
+    )
+    assert second.status_code == 201, second.text
+    posted_second = client.post(f"{base}/purchase-receives/{second.json()['id']}/receive")
+    assert posted_second.status_code == 200, posted_second.text
+    stock = next(row for row in client.get(f"{base}/inventory").json() if row["item_id"] == item.json()["id"])
+    assert Decimal(stock["on_hand"]) == Decimal("75.0000")
+    assert Decimal(stock["stock_value"]) == Decimal("675.00")
+    assert posted_second.json()["status"] == "RECEIVED"
+
+
+def test_po_linked_bill_stock_is_received_through_purchase_receives(client):
     context = _create_shop_vendor_item(client)
     po = _create_po(client, context)
     shop_id = context["shop_id"]
-    base = f"/api/v1/shops/{shop_id}/purchase-receives"
-    response = client.post(base, json={
-        "purchase_order_id": po["id"], "received_date": "2026-12-02",
-        "lines": [{"purchase_order_item_id": po["lines"][0]["id"], "quantity_to_receive": "2"}],
-    })
-    assert response.status_code == 201, response.text
-    receipt = response.json()
-    assert client.post(f"{base}/{receipt['id']}/receive").status_code == 200
-    db = client.app.state.test_sessions()
-    try:
-        db.add(InventoryBalance(shop_id=shop_id, item_id=context["item_id"], on_hand=Decimal("2")))
-        db.add(InventoryMovement(
-            shop_id=shop_id, item_id=context["item_id"], source_type="PURCHASE_RECEIVE",
-            source_id=receipt["id"], source_line_id=receipt["lines"][0]["id"],
-            kind=MovementKind.RECEIPT, quantity_delta=Decimal("2"),
-        ))
-        db.commit()
-    finally:
-        db.close()
-    cancelled = client.post(f"{base}/{receipt['id']}/cancel")
-    assert cancelled.status_code == 200, cancelled.text
-    db = client.app.state.test_sessions()
-    try:
-        assert db.scalar(select(InventoryBalance.on_hand)) == Decimal("2.0000")
-        movements = db.scalars(select(InventoryMovement)).all()
-        assert len(movements) == 1
-        assert movements[0].quantity_delta == Decimal("2.0000")
-    finally:
-        db.close()
+    bill = client.post(
+        f"/api/v1/shops/{shop_id}/bills",
+        json={
+            "vendor_id": context["vendor_id"],
+            "purchase_order_id": po["id"],
+            "delivery_address_id": context["address_id"],
+            "bill_date": "2026-12-02",
+            "tax_level": "TRANSACTION",
+            "lines": [{
+                "item_id": context["item_id"],
+                "account_id": context["purchase_account_id"],
+                "quantity": "10",
+                "rate": "10",
+            }],
+        },
+    )
+    assert bill.status_code == 201, bill.text
+    opened = client.post(f"/api/v1/shops/{shop_id}/bills/{bill.json()['id']}/open")
+    assert opened.status_code == 200, opened.text
+    bill_line_id = opened.json()["lines"][0]["id"]
+    receipt = client.post(
+        f"/api/v1/shops/{shop_id}/bills/{bill.json()['id']}/inventory-receipts",
+        json={
+            "receipt_date": "2026-12-03",
+            "lines": [{"bill_item_id": bill_line_id, "quantity_received": "2"}],
+        },
+    )
+    assert receipt.status_code == 409
+    assert Decimal(
+        client.get(f"/api/v1/shops/{shop_id}/inventory").json()[0]["on_hand"]
+    ) == Decimal("0.0000")
 
 
 def test_standalone_bill_can_be_edited_opened_and_voided_without_stock_changes(client):

@@ -218,6 +218,55 @@ def _refresh_po_status(session: Session, po: PurchaseOrder) -> None:
     )
 
 
+def _purchase_order_line_costs(
+    po: PurchaseOrder, po_lines: list[PurchaseOrderItem]
+) -> dict[int, Decimal]:
+    costs: dict[int, Decimal] = {}
+    allocated_discount = Decimal("0.00")
+    cumulative_base = Decimal("0.00")
+    for index, po_line in enumerate(po_lines):
+        if po.order_discount and po.sub_total:
+            cumulative_base += po_line.line_amount
+            cumulative_discount = money(
+                po.order_discount * cumulative_base / po.sub_total
+            )
+            discount_share = (
+                po.order_discount - allocated_discount
+                if index == len(po_lines) - 1
+                else cumulative_discount - allocated_discount
+            )
+            allocated_discount += discount_share
+        else:
+            discount_share = Decimal("0.00")
+        costs[po_line.id] = max(
+            Decimal("0.00"), po_line.line_amount - discount_share
+        )
+    return costs
+
+
+def _purchase_receive_movement_totals(
+    session: Session, shop_id: int, po_line_id: int
+) -> tuple[Decimal, Decimal]:
+    quantity, value = session.execute(
+        select(
+            func.coalesce(func.sum(InventoryMovement.quantity_delta), 0),
+            func.coalesce(func.sum(InventoryMovement.value_delta), 0),
+        )
+        .join(
+            PurchaseReceiveItem,
+            (PurchaseReceiveItem.shop_id == InventoryMovement.shop_id)
+            & (PurchaseReceiveItem.purchase_receive_id == InventoryMovement.source_id)
+            & (PurchaseReceiveItem.id == InventoryMovement.source_line_id),
+        )
+        .where(
+            PurchaseReceiveItem.shop_id == shop_id,
+            PurchaseReceiveItem.purchase_order_item_id == po_line_id,
+            InventoryMovement.source_type == "PURCHASE_RECEIVE",
+        )
+    ).one()
+    return Decimal(quantity or 0), Decimal(value or 0)
+
+
 def post_purchase_receive(
     session: Session, shop_id: int, receive_id: int
 ) -> PurchaseReceive:
@@ -252,23 +301,90 @@ def post_purchase_receive(
     ).all()
     if not any(line.quantity_to_receive > 0 for line in receive_lines):
         raise DomainError("At least one receive quantity must be greater than zero", 422)
+    po_lines = session.scalars(
+        select(PurchaseOrderItem)
+        .where(
+            PurchaseOrderItem.shop_id == shop_id,
+            PurchaseOrderItem.purchase_order_id == po.id,
+        )
+        .order_by(PurchaseOrderItem.id)
+        .with_for_update()
+    ).all()
+    po_line_by_id = {line.id: line for line in po_lines}
+    line_costs = _purchase_order_line_costs(po, po_lines)
+    received_value_by_account: dict[int, Decimal] = defaultdict(Decimal)
     for line in receive_lines:
         if line.quantity_to_receive == 0:
             continue
-        po_line = session.scalar(
-            select(PurchaseOrderItem)
-            .where(
-                PurchaseOrderItem.shop_id == shop_id,
-                PurchaseOrderItem.id == line.purchase_order_item_id,
-                PurchaseOrderItem.purchase_order_id == po.id,
-            )
-            .with_for_update()
-        )
+        po_line = po_line_by_id.get(line.purchase_order_item_id)
         if po_line is None:
             raise DomainError("Purchase order line not found", 409)
-        if po_line.received_qty + line.quantity_to_receive > po_line.quantity:
+        remaining_quantity = po_line.quantity - po_line.received_qty
+        if line.quantity_to_receive > remaining_quantity:
             raise DomainError("Receive quantity would exceed the ordered quantity", 409)
+        stock_quantity = (
+            line.quantity_to_receive * po_line.purchase_conversion_factor
+        ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        if stock_quantity <= 0:
+            raise DomainError(
+                "Received quantity rounds to zero at two-decimal precision", 422
+            )
+        movement_quantity, movement_value = _purchase_receive_movement_totals(
+            session, shop_id, po_line.id
+        )
+        line_cost = line_costs[po_line.id]
+        if movement_quantity / po_line.purchase_conversion_factor < po_line.received_qty:
+            value_amount = money(
+                line_cost * line.quantity_to_receive / po_line.quantity
+            )
+        elif line.quantity_to_receive == remaining_quantity:
+            value_amount = money(line_cost - movement_value)
+        else:
+            value_amount = money(
+                line_cost * line.quantity_to_receive / po_line.quantity
+            )
+        if value_amount < 0:
+            raise DomainError("Previously received value exceeds the PO line cost", 409)
         po_line.received_qty += line.quantity_to_receive
+        _post_inventory_movement(
+            session,
+            shop_id=shop_id,
+            item_id=po_line.item_id,
+            source_type="PURCHASE_RECEIVE",
+            source_id=receive.id,
+            source_line_id=line.id,
+            kind=MovementKind.RECEIPT,
+            quantity_delta=stock_quantity,
+            value_delta=value_amount,
+        )
+        received_value_by_account[po_line.account_id] += value_amount
+
+    inventory_value = sum(received_value_by_account.values(), Decimal("0.00"))
+    if inventory_value:
+        post_journal(
+            session,
+            shop_id=shop_id,
+            source_type="PURCHASE_RECEIVE",
+            source_id=receive.id,
+            entry_date=receive.received_date,
+            lines=[
+                PostingLine(
+                    account_id=_system_account(session, shop_id, "INVENTORY").id,
+                    debit=inventory_value,
+                    memo="Received purchase-order stock",
+                ),
+                *[
+                    PostingLine(
+                        account_id=account_id,
+                        credit=amount,
+                        memo="Capitalize received purchase-order items",
+                    )
+                    for account_id, amount in received_value_by_account.items()
+                    if amount
+                ],
+            ],
+            memo=f"Purchase receipt {receive.receive_number}",
+        )
     receive.status = PurchaseReceiveStatus.RECEIVED
     receive.received_at = datetime.now(timezone.utc)
     _refresh_po_status(session, po)
@@ -308,6 +424,22 @@ def cancel_purchase_receive(
             .order_by(PurchaseReceiveItem.item_id, PurchaseReceiveItem.id)
             .with_for_update()
         ).all()
+        movements = session.scalars(
+            select(InventoryMovement)
+            .where(
+                InventoryMovement.shop_id == shop_id,
+                InventoryMovement.source_type == "PURCHASE_RECEIVE",
+                InventoryMovement.source_id == receive.id,
+                InventoryMovement.kind == MovementKind.RECEIPT,
+            )
+            .order_by(InventoryMovement.id)
+            .with_for_update()
+        ).all()
+        expected_line_ids = {
+            line.id for line in receive_lines if line.quantity_to_receive > 0
+        }
+        if movements and {movement.source_line_id for movement in movements} != expected_line_ids:
+            raise DomainError("Purchase receipt inventory movements are inconsistent", 409)
         for line in receive_lines:
             if line.quantity_to_receive == 0:
                 continue
@@ -322,6 +454,34 @@ def cancel_purchase_receive(
             if po_line is None or po_line.received_qty < line.quantity_to_receive:
                 raise DomainError("Purchase order received quantity is inconsistent", 409)
             po_line.received_qty -= line.quantity_to_receive
+        for movement in movements:
+            _post_inventory_movement(
+                session,
+                shop_id=shop_id,
+                item_id=movement.item_id,
+                source_type="PURCHASE_RECEIVE",
+                source_id=receive.id,
+                source_line_id=movement.source_line_id,
+                kind=MovementKind.REVERSAL,
+                quantity_delta=-movement.quantity_delta,
+                value_delta=-movement.value_delta,
+                reverses_movement_id=movement.id,
+            )
+        journal_entry = session.scalar(
+            select(JournalEntry).where(
+                JournalEntry.shop_id == shop_id,
+                JournalEntry.source_type == "PURCHASE_RECEIVE",
+                JournalEntry.source_id == receive.id,
+                JournalEntry.reverses_entry_id.is_(None),
+            )
+        )
+        if journal_entry is not None:
+            reverse_journal(
+                session,
+                journal_entry,
+                entry_date=date.today(),
+                memo=f"Cancel purchase receipt {receive.receive_number}",
+            )
         _refresh_po_status(session, po)
     receive.status = PurchaseReceiveStatus.CANCELLED
     session.flush()
@@ -556,6 +716,11 @@ def receive_bill_inventory(
         raise DomainError("Bill not found", 404)
     if bill.status in (BillStatus.DRAFT, BillStatus.VOID):
         raise DomainError("Only an open bill can be received into inventory", 409)
+    if bill.purchase_order_id is not None:
+        raise DomainError(
+            "Receive stock for PO-linked bills through the purchase-order receipt",
+            409,
+        )
     requested_ids = [line.bill_item_id for line in payload.lines]
     if len(requested_ids) != len(set(requested_ids)):
         raise DomainError("A bill item may appear only once in a receipt", 422)

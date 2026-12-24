@@ -20,6 +20,7 @@ from app.schemas import (
     PurchaseReceiveInput,
 )
 from app.services.common import DomainError, require_shop
+from app.services.audit import record_audit_log
 from app.services.inventory import (
     cancel_purchase_receive,
     create_purchase_receive,
@@ -72,6 +73,10 @@ def create_po(
     with session.begin():
         po = create_purchase_order(session, shop_id, payload)
         response = _purchase_order_response(session, po)
+        record_audit_log(
+            session, shop_id=shop_id, entity_type="PURCHASE_ORDER",
+            entity_id=po.id, action="CREATED", before=None, after=response,
+        )
     return response
 
 
@@ -116,8 +121,18 @@ def update_po(
     session: Session = Depends(get_db),
 ):
     with session.begin():
+        existing = session.scalar(
+            select(PurchaseOrder).where(
+                PurchaseOrder.shop_id == shop_id, PurchaseOrder.id == po_id
+            )
+        )
+        before = _purchase_order_response(session, existing) if existing else None
         po = update_purchase_order(session, shop_id, po_id, payload)
         response = _purchase_order_response(session, po)
+        record_audit_log(
+            session, shop_id=shop_id, entity_type="PURCHASE_ORDER",
+            entity_id=po.id, action="UPDATED", before=before, after=response,
+        )
     return response
 
 
@@ -136,6 +151,7 @@ def replace_po_items(
         )
         if po is None:
             raise DomainError("Purchase order not found", 404)
+        before = _purchase_order_response(session, po)
         update_data = {
             "vendor_id": po.vendor_id,
             "delivery_address_id": po.delivery_address_id,
@@ -161,22 +177,46 @@ def replace_po_items(
         complete_payload = PurchaseOrderInput.model_validate(update_data)
         updated = update_purchase_order(session, shop_id, po_id, complete_payload)
         response = _purchase_order_response(session, updated)
+        record_audit_log(
+            session, shop_id=shop_id, entity_type="PURCHASE_ORDER",
+            entity_id=updated.id, action="UPDATED", before=before, after=response,
+        )
     return response
 
 
 @router.post("/shops/{shop_id}/purchase-orders/{po_id}/send")
 def send_po(shop_id: int, po_id: int, session: Session = Depends(get_db)):
     with session.begin():
+        existing = session.scalar(
+            select(PurchaseOrder).where(
+                PurchaseOrder.shop_id == shop_id, PurchaseOrder.id == po_id
+            )
+        )
+        before = _purchase_order_response(session, existing) if existing else None
         po = send_purchase_order(session, shop_id, po_id)
         response = _purchase_order_response(session, po)
+        record_audit_log(
+            session, shop_id=shop_id, entity_type="PURCHASE_ORDER",
+            entity_id=po.id, action="SENT", before=before, after=response,
+        )
     return response
 
 
 @router.post("/shops/{shop_id}/purchase-orders/{po_id}/cancel")
 def cancel_po(shop_id: int, po_id: int, session: Session = Depends(get_db)):
     with session.begin():
+        existing = session.scalar(
+            select(PurchaseOrder).where(
+                PurchaseOrder.shop_id == shop_id, PurchaseOrder.id == po_id
+            )
+        )
+        before = _purchase_order_response(session, existing) if existing else None
         po = cancel_purchase_order(session, shop_id, po_id)
         response = _purchase_order_response(session, po)
+        record_audit_log(
+            session, shop_id=shop_id, entity_type="PURCHASE_ORDER",
+            entity_id=po.id, action="CANCELLED", before=before, after=response,
+        )
     return response
 
 
@@ -187,6 +227,12 @@ def create_receive(
     with session.begin():
         receive = create_purchase_receive(session, shop_id, payload)
         response = _receive_response(session, receive)
+        record_audit_log(
+            session, shop_id=shop_id, entity_type="PURCHASE_RECEIVE",
+            entity_id=receive.id, action="CREATED", before=None, after=response,
+            parent_entity_type="PURCHASE_ORDER",
+            parent_entity_id=receive.purchase_order_id,
+        )
     return response
 
 
@@ -231,24 +277,63 @@ def update_receive(
     session: Session = Depends(get_db),
 ):
     with session.begin():
+        existing = session.scalar(
+            select(PurchaseReceive).where(
+                PurchaseReceive.shop_id == shop_id,
+                PurchaseReceive.id == receive_id,
+            )
+        )
+        before = _receive_response(session, existing) if existing else None
         receive = update_purchase_receive(session, shop_id, receive_id, payload)
         response = _receive_response(session, receive)
+        record_audit_log(
+            session, shop_id=shop_id, entity_type="PURCHASE_RECEIVE",
+            entity_id=receive.id, action="UPDATED", before=before, after=response,
+            parent_entity_type="PURCHASE_ORDER",
+            parent_entity_id=receive.purchase_order_id,
+        )
     return response
 
 
 @router.post("/shops/{shop_id}/purchase-receives/{receive_id}/receive")
 def post_receive(shop_id: int, receive_id: int, session: Session = Depends(get_db)):
     with session.begin():
+        existing = session.scalar(
+            select(PurchaseReceive).where(
+                PurchaseReceive.shop_id == shop_id,
+                PurchaseReceive.id == receive_id,
+            )
+        )
+        before = _receive_response(session, existing) if existing else None
         receive = post_purchase_receive(session, shop_id, receive_id)
         response = _receive_response(session, receive)
+        record_audit_log(
+            session, shop_id=shop_id, entity_type="PURCHASE_RECEIVE",
+            entity_id=receive.id, action="RECEIVED", before=before, after=response,
+            parent_entity_type="PURCHASE_ORDER",
+            parent_entity_id=receive.purchase_order_id,
+        )
     return response
 
 
 @router.post("/shops/{shop_id}/purchase-receives/{receive_id}/cancel")
 def cancel_receive(shop_id: int, receive_id: int, session: Session = Depends(get_db)):
     with session.begin():
+        existing = session.scalar(
+            select(PurchaseReceive).where(
+                PurchaseReceive.shop_id == shop_id,
+                PurchaseReceive.id == receive_id,
+            )
+        )
+        before = _receive_response(session, existing) if existing else None
         receive = cancel_purchase_receive(session, shop_id, receive_id)
         response = _receive_response(session, receive)
+        record_audit_log(
+            session, shop_id=shop_id, entity_type="PURCHASE_RECEIVE",
+            entity_id=receive.id, action="CANCELLED", before=before, after=response,
+            parent_entity_type="PURCHASE_ORDER",
+            parent_entity_id=receive.purchase_order_id,
+        )
     return response
 
 

@@ -235,6 +235,28 @@ class ShopScoped(AuditColumns):
     shop_id: Mapped[int] = mapped_column(ForeignKey("shop_details.id"), nullable=False)
 
 
+class AuditLogEntry(Base):
+    __tablename__ = "audit_log_entries"
+    __table_args__ = (
+        ForeignKeyConstraint(["shop_id"], ["shop_details.id"]),
+        Index("ix_audit_log_entries_shop_entity", "shop_id", "entity_type", "entity_id"),
+        Index("ix_audit_log_entries_shop_parent", "shop_id", "parent_entity_type", "parent_entity_id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    shop_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    entity_type: Mapped[str] = mapped_column(String(40), nullable=False)
+    entity_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    parent_entity_type: Mapped[str | None] = mapped_column(String(40))
+    parent_entity_id: Mapped[int | None] = mapped_column(Integer)
+    action: Mapped[str] = mapped_column(String(40), nullable=False)
+    actor: Mapped[str] = mapped_column(String(80), nullable=False, default="SYSTEM", server_default=text("'SYSTEM'"))
+    changes: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
 class Account(ShopScoped, Base):
     __tablename__ = "accounts"
     __table_args__ = (

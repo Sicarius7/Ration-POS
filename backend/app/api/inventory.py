@@ -13,6 +13,7 @@ from app.models import (
     InventoryActionItem,
 )
 from app.schemas import BillInventoryReceiptInput, InventoryActionInput, InventoryOpeningInput
+from app.services.audit import record_audit_log
 from app.services.inventory import (
     create_inventory_action,
     list_inventory,
@@ -121,6 +122,11 @@ def create_bill_inventory_receipt(
     with session.begin():
         receipt = receive_bill_inventory(session, shop_id, bill_id, payload)
         result = _receipt_response(session, receipt)
+        record_audit_log(
+            session, shop_id=shop_id, entity_type="BILL_INVENTORY_RECEIPT",
+            entity_id=receipt.id, action="CREATED", before=None, after=result,
+            parent_entity_type="BILL", parent_entity_id=bill_id,
+        )
     return result
 
 
@@ -129,6 +135,18 @@ def void_inventory_receipt(
     shop_id: int, receipt_id: int, session: Session = Depends(get_db)
 ):
     with session.begin():
+        existing = session.scalar(
+            select(BillInventoryReceipt).where(
+                BillInventoryReceipt.shop_id == shop_id,
+                BillInventoryReceipt.id == receipt_id,
+            )
+        )
+        before = _receipt_response(session, existing) if existing else None
         receipt = void_bill_inventory_receipt(session, shop_id, receipt_id)
         result = _receipt_response(session, receipt)
+        record_audit_log(
+            session, shop_id=shop_id, entity_type="BILL_INVENTORY_RECEIPT",
+            entity_id=receipt.id, action="VOIDED", before=before, after=result,
+            parent_entity_type="BILL", parent_entity_id=receipt.bill_id,
+        )
     return result

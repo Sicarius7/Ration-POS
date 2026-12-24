@@ -51,10 +51,9 @@ const navigation: { id: Screen; label: string; icon: string; group: string }[] =
   { id: "pos", label: "POS Checkout", icon: "receipt", group: "Workspace" },
   { id: "items", label: "Items", icon: "box", group: "Workspace" },
   { id: "inventory", label: "Overview", icon: "grid", group: "Stock Management" },
-  { id: "stock-add", label: "Add stock", icon: "plus", group: "Stock Management" },
   { id: "stock-adjustment", label: "Stock Adjustment", icon: "close", group: "Stock Management" },
-  // { id: "orders", label: "Purchase orders", icon: "cart", group: "Purchasing" },
-  // { id: "receives", label: "Receiving", icon: "receive", group: "Purchasing" },
+  { id: "orders", label: "Purchase orders", icon: "cart", group: "Purchasing" },
+  { id: "receives", label: "Receiving", icon: "receive", group: "Purchasing" },
   { id: "bills", label: "Bills", icon: "receipt", group: "Payables" },
   { id: "payments", label: "Payments", icon: "credit", group: "Payables" },
   { id: "credits", label: "Vendor credits", icon: "rotate", group: "Payables" },
@@ -119,6 +118,17 @@ function Icon({ name, size = 18 }: { name: string; size?: number }) {
 function quantityLabel(value: unknown) {
   const quantity = Number(value ?? 0);
   return new Intl.NumberFormat("en-IN", { maximumFractionDigits: 2 }).format(Number.isFinite(quantity) ? quantity : 0);
+}
+
+function dateTimeLabel(value: unknown) {
+  if (!value) return "—";
+  const parsed = new Date(String(value));
+  return Number.isNaN(parsed.getTime())
+    ? String(value)
+    : new Intl.DateTimeFormat("en-IN", {
+      day: "2-digit", month: "short", year: "numeric",
+      hour: "2-digit", minute: "2-digit",
+    }).format(parsed);
 }
 
 function Status({ status }: { status: unknown }) {
@@ -354,7 +364,7 @@ function App() {
           <Icon name="chevron" size={15} />
         </div>
         <nav className="side-nav">
-          {(["Workspace", "Stock Management", "Payables", "Manage"] as const).map((group) => (
+          {(["Workspace", "Stock Management", "Purchasing", "Payables", "Manage"] as const).map((group) => (
             <div className="nav-group" key={group}>
               <span className="nav-heading">{group}</span>
               {navigation.filter((entry) => entry.group === group).map((entry) => (
@@ -424,17 +434,11 @@ function App() {
                 }} onRestore={(id) => void run("Item restored", () => api(`${shopPath(shopId)}/items/${id}/restore`, { method: "POST" }))} />}
                 {screen === "inventory" && <InventoryPage inventory={data.inventory} search={search} />}
                 {screen === "stock-add" && <StockAddPage
-                  actions={data.inventoryActions}
                   inventory={data.inventory}
                   vendors={data.vendors}
                   bills={data.bills}
                   search={search}
-                  onAddManually={() => setStockActionType("MANUAL_RECEIPT")}
                   onReceiveBill={setBillForInventoryReceipt}
-                  onVoid={(id) => {
-                    if (!window.confirm("Void this stock action and reverse its inventory and accounting entries?")) return;
-                    void run("Stock action voided", () => api(`${shopPath(shopId)}/inventory/actions/${id}/void`, { method: "POST" }));
-                  }}
                 />}
                 {stockActionByScreen[screen] && <StockActionPage
                   actionType={stockActionByScreen[screen]!}
@@ -486,7 +490,7 @@ function App() {
       </main>
 
       {notice && <div className="toast"><span className="toast-check"><Icon name="check" size={15} /></span>{notice}</div>}
-      {detailRecord && <Modal title={detailRecord.title} subtitle="Complete record details" onClose={() => setDetailRecord(null)}><RecordDetails row={detailRecord.row} /></Modal>}
+      {detailRecord && shopId !== null && <Modal title={detailRecord.title} subtitle="Record details and change history" onClose={() => setDetailRecord(null)}><RecordDetails row={detailRecord.row} shopId={shopId} entityType={auditEntityType(detailRecord.title)} /></Modal>}
       {settlementBill && shopId && <Modal title={`Bill ${value(settlementBill, "bill_number")}`} subtitle="Payment and settlement breakdown" onClose={() => setSettlementBill(null)}><BillSettlementSummary bill={settlementBill} credits={data.credits} onEditPayment={(payment) => editDocument("payment", payment)} onPostPayment={(id) => {
         setSettlementBill(null);
         void run("Payment posted", () => api(`${shopPath(shopId)}/payments-made/${id}/paid`, { method: "POST" }));
@@ -541,8 +545,8 @@ function App() {
 
 function subtitleFor(screen: Screen) {
   const descriptions: Record<Screen, string> = {
-    overview: "", pos: "Scan products, take payment, and keep the checkout moving.", items: "Your goods catalog, organized and ready for every purchase.", inventory: "Stock on hand and moving weighted-average valuation.", "stock-add": "Add stock manually or receive catalog items from vendor bills.", "stock-adjustment": "Increase or decrease stock and record why the quantity changed.", orders: "Create orders, track delivery, and keep your vendor commitments clear.",
-    receives: "Record partial deliveries without changing stock.", bills: "Track vendor invoices, balances, and what needs attention.", payments: "Track outgoing payments and bill settlement adjustments together.", credits: "Credit notes and advanced payments available to settle bills.", directory: "The people and places behind your purchasing workflow.", "master-data": "Manage the shared records used across your shop.",
+    overview: "", pos: "Scan products, take payment, and keep the checkout moving.", items: "Your goods catalog, organized and ready for every purchase.", inventory: "Stock on hand and moving weighted-average valuation.", "stock-add": "Receive catalog items into stock from vendor bills.", "stock-adjustment": "Increase or decrease stock and record why the quantity changed.", orders: "Create orders, track delivery, and keep your vendor commitments clear.",
+    receives: "Record partial deliveries and update stock when each receipt is posted.", bills: "Track vendor invoices, balances, and what needs attention.", payments: "Track outgoing payments and bill settlement adjustments together.", credits: "Credit notes and advanced payments available to settle bills.", directory: "The people and places behind your purchasing workflow.", "master-data": "Manage the shared records used across your shop.",
   };
   return descriptions[screen];
 }
@@ -658,7 +662,6 @@ function DashboardStockOverview({ inventory, navigate }: { inventory: Row[]; nav
     <div className="panel-heading">
       <div><h3>Stock management overview</h3><p>Current quantities and moving weighted-average valuation</p></div>
       <div className="stock-overview-actions">
-        <button className="text-button" onClick={() => navigate("stock-add")}><Icon name="plus" size={14} />Add stock</button>
         <button className="text-button" onClick={() => navigate("inventory")}>View inventory <Icon name="arrow" size={14} /></button>
       </div>
     </div>
@@ -675,7 +678,7 @@ function DashboardStockOverview({ inventory, navigate }: { inventory: Row[]; nav
         <td className="amount-cell">{quantityLabel(row.on_hand)}</td>
         <td className="amount-cell">{money(row.stock_value)}</td>
       </tr>)}
-    </Table> : <EmptyInline title="No inventory yet" detail="Add stock manually or receive catalog items from a vendor bill." />}
+    </Table> : <EmptyInline title="No inventory yet" detail="Receive catalog items from a vendor bill to start tracking stock value." />}
   </section>;
 }
 
@@ -722,17 +725,13 @@ function InventoryPage({ inventory, search }: { inventory: Row[]; search: string
   </>;
 }
 
-function StockAddPage({ actions, inventory, vendors, bills, search, onAddManually, onReceiveBill, onVoid }: {
-  actions: Row[];
+function StockAddPage({ inventory, vendors, bills, search, onReceiveBill }: {
   inventory: Row[];
   vendors: Row[];
   bills: Row[];
   search: string;
-  onAddManually: () => void;
   onReceiveBill: (bill: Row) => void;
-  onVoid: (id: number) => void;
 }) {
-  const [tab, setTab] = useState<"MANUAL" | "BILLS">("MANUAL");
   const eligibleBills = bills.filter((bill) =>
     !["DRAFT", "VOID"].includes(activeStatus(bill.status))
     && (Array.isArray(bill.lines) ? bill.lines as Row[] : []).some((line) =>
@@ -743,7 +742,7 @@ function StockAddPage({ actions, inventory, vendors, bills, search, onAddManuall
     const itemText = lines.filter((line) =>
       line.item_id != null && Number(line.remaining_quantity ?? line.quantity) > 0
     ).map((line) => value(
-      inventory.find((item) => Number(item.item_id) === Number(line.item_id)) ?? {},
+      inventory.find((item) => Number(item.item_id) === Number(line.item_id)) ?? { id: 0 },
       "name",
       "Catalog item",
     )).join(" ");
@@ -751,17 +750,7 @@ function StockAddPage({ actions, inventory, vendors, bills, search, onAddManuall
       .toLowerCase().includes(search.toLowerCase());
   });
   return <>
-    <div className="item-view-tabs" role="tablist" aria-label="Add stock method">
-      <button className={`item-view-tab ${tab === "MANUAL" ? "item-view-tab-active" : ""}`} type="button" role="tab" aria-selected={tab === "MANUAL"} onClick={() => setTab("MANUAL")}>Manual</button>
-      <button className={`item-view-tab ${tab === "BILLS" ? "item-view-tab-active" : ""}`} type="button" role="tab" aria-selected={tab === "BILLS"} onClick={() => setTab("BILLS")}>From bills <small>{eligibleBills.length}</small></button>
-    </div>
-    {tab === "MANUAL" ? <>
-      <div className="master-data-heading">
-        <div><h3>Manual stock addition</h3><p>Add stock directly with a quantity and unit cost.</p></div>
-        <button className="button button-primary" onClick={onAddManually}><Icon name="plus" size={16} />Add stock</button>
-      </div>
-      <StockActionPage actionType="MANUAL_RECEIPT" actions={actions} inventory={inventory} search={search} onVoid={onVoid} />
-    </> : <section className="panel table-panel">
+    <section className="panel table-panel">
       <PanelTitle title="Bills ready to receive" detail="Receive remaining catalog-item quantities from a vendor bill" count={rows.length} />
       <Table columns={["Bill", "Vendor", "Bill date", "Remaining items", "Bill total", ""]} empty={rows.length === 0 ? "No eligible bills with unreceived catalog items match this search." : undefined}>
         {rows.map((bill) => {
@@ -778,7 +767,7 @@ function StockAddPage({ actions, inventory, vendors, bills, search, onAddManuall
           </tr>;
         })}
       </Table>
-    </section>}
+    </section>
   </>;
 }
 
@@ -1100,7 +1089,7 @@ function billItemName(line: Row, items: Row[]) {
 
 function OrdersPage({ data, search, onView, onEdit, onSend, onCancel }: { data: DataSet; search: string; onView: (title: string, row: Row) => void; onEdit: (row: Row) => void; onSend: (id: number) => void; onCancel: (id: number) => void }) {
   const rows = data.orders.filter((row) => `${row.po_number} ${vendorName(data.vendors, row.vendor_id)} ${row.status}`.toLowerCase().includes(search.toLowerCase()));
-  return <><div className="summary-strip"><span><strong>{data.orders.length}</strong> purchase orders</span><span><strong>{data.orders.filter((row) => row.status === "DRAFT").length}</strong> drafts</span><span><strong>{data.orders.filter((row) => row.status === "PARTIALLY_RECEIVED").length}</strong> partially received</span><span className="strip-note">Orders and receipts do not change stock</span></div>
+  return <><div className="summary-strip"><span><strong>{data.orders.length}</strong> purchase orders</span><span><strong>{data.orders.filter((row) => row.status === "DRAFT").length}</strong> drafts</span><span><strong>{data.orders.filter((row) => row.status === "PARTIALLY_RECEIVED").length}</strong> partially received</span><span className="strip-note">Posted receipts update stock at the ordered cost</span></div>
     <section className="panel table-panel"><PanelTitle title="Purchase orders" detail="Track vendor orders from draft through delivery" count={rows.length} /><Table columns={["Order", "Vendor", "Order date", "Delivery", "Total", "Status", "Actions"]} empty={rows.length === 0 ? "No purchase orders match this view." : undefined}>
       {rows.map((row) => <RecordRow key={row.id} row={row} title="Purchase order" onOpen={onView}><td><strong className="table-primary">{value(row, "po_number")}</strong><small className="table-secondary">{value(row, "reference_number")}</small></td><td>{vendorName(data.vendors, row.vendor_id)}</td><td>{dateLabel(row.order_date)}</td><td>{dateLabel(row.delivery_date)}</td><td className="amount-cell">{money(row.total)}</td><td><Status status={row.status} /></td><td><RowActions>{row.status === "DRAFT" && <><button onClick={() => onEdit(row)}>Edit</button><button onClick={() => onSend(Number(row.id))}>Send order</button></>}{["SENT", "PARTIALLY_RECEIVED"].includes(activeStatus(row.status)) && <button className="danger-action" onClick={() => onCancel(Number(row.id))}>Cancel</button>}</RowActions></td></RecordRow>)}
     </Table></section></>;
@@ -1108,7 +1097,7 @@ function OrdersPage({ data, search, onView, onEdit, onSend, onCancel }: { data: 
 
 function ReceivesPage({ data, search, onView, onEdit, onPost, onCancel }: { data: DataSet; search: string; onView: (title: string, row: Row) => void; onEdit: (row: Row) => void; onPost: (id: number) => void; onCancel: (id: number) => void }) {
   const rows = data.receives.filter((row) => `${row.receive_number} ${row.status} ${row.tracking_number ?? ""}`.toLowerCase().includes(search.toLowerCase()));
-  return <><div className="info-banner"><span className="info-banner-icon"><Icon name="receive" /></span><span><strong>Receipts do not change stock.</strong><small>Posting records received quantities against the purchase order only.</small></span></div>
+  return <><div className="info-banner"><span className="info-banner-icon"><Icon name="receive" /></span><span><strong>Posting a receipt updates inventory.</strong><small>Received quantities are converted into stock units and valued at the purchase-order cost.</small></span></div>
     <section className="panel table-panel"><PanelTitle title="Purchase receipts" detail="Partial deliveries are supported—remaining quantities stay open" count={rows.length} /><Table columns={["Receipt", "Purchase order", "Received date", "Tracking", "Status", "Actions"]} empty={rows.length === 0 ? "No receipts yet. Start from a sent purchase order." : undefined}>
       {rows.map((row) => <RecordRow key={row.id} row={row} title="Purchase receipt" onOpen={onView}><td><strong className="table-primary">{value(row, "receive_number")}</strong></td><td className="mono">PO #{text(row.purchase_order_id)}</td><td>{dateLabel(row.received_date)}</td><td>{value(row, "tracking_number")}</td><td><Status status={row.status} /></td><td><RowActions>{row.status === "DRAFT" && <><button onClick={() => onEdit(row)}>Edit</button><button onClick={() => onPost(Number(row.id))}>Post receipt</button><button className="danger-action" onClick={() => onCancel(Number(row.id))}>Cancel</button></>}{row.status === "RECEIVED" && <button className="danger-action" onClick={() => onCancel(Number(row.id))}>Cancel receipt</button>}</RowActions></td></RecordRow>)}
     </Table></section></>;
@@ -1116,10 +1105,11 @@ function ReceivesPage({ data, search, onView, onEdit, onPost, onCancel }: { data
 
 function BillsPage({ data, search, onView, onEdit, onOpen, onVoid, onPay, onApplyCredit, onReceiveStock }: { data: DataSet; search: string; onView: (title: string, row: Row) => void; onEdit: (row: Row) => void; onOpen: (id: number) => void; onVoid: (id: number) => void; onPay: (bill: Row) => void; onApplyCredit: (bill: Row) => void; onReceiveStock: (bill: Row) => void }) {
   const rows = data.bills.filter((row) => `${row.bill_number} ${vendorName(data.vendors, row.vendor_id)} ${row.status}`.toLowerCase().includes(search.toLowerCase()));
-  const canReceiveStock = (bill: Row) => !["DRAFT", "VOID"].includes(activeStatus(bill.status))
+  const canReceiveStock = (bill: Row) => bill.purchase_order_id == null
+    && !["DRAFT", "VOID"].includes(activeStatus(bill.status))
     && (Array.isArray(bill.lines) ? bill.lines as Row[] : []).some((line) =>
       line.item_id != null && Number(line.remaining_quantity ?? line.quantity) > 0);
-  return <><div className="summary-strip"><span><strong>{data.bills.length}</strong> bills</span><span><strong>{data.bills.filter((row) => row.status === "DRAFT").length}</strong> drafts</span><span><strong>{rows.filter((row) => Number(row.balance_due) > 0 && !["DRAFT", "VOID"].includes(activeStatus(row.status))).length}</strong> with balance due</span><span className="strip-note">Open a bill to post payable entries</span></div>
+  return <><div className="summary-strip"><span><strong>{data.bills.length}</strong> bills</span><span><strong>{data.bills.filter((row) => row.status === "DRAFT").length}</strong> drafts</span><span><strong>{rows.filter((row) => Number(row.balance_due) > 0 && !["DRAFT", "VOID"].includes(activeStatus(row.status))).length}</strong> with balance due</span><span className="strip-note">PO-linked stock is received from purchase receipts</span></div>
     <section className="panel table-panel"><PanelTitle title="Vendor bills" detail="Open bills, review balances, and settle with payment or credits" count={rows.length} /><Table columns={["Bill", "Vendor", "Bill date", "Due date", "Total", "Balance due", "Status", "Actions"]} empty={rows.length === 0 ? "No bills recorded yet." : undefined}>
       {rows.map((row) => <RecordRow key={row.id} row={row} title="Vendor bill" onOpen={onView}>
         <td><strong className="table-primary">{value(row, "bill_number")}</strong><small className="table-secondary">{row.purchase_order_id == null ? "No purchase order" : `PO #${text(row.purchase_order_id)}`}</small></td>
@@ -1376,8 +1366,77 @@ function RecordRow({ row, title, onOpen, children }: { row: Row; title: string; 
   }}>{children}</tr>;
 }
 
-function RecordDetails({ row }: { row: Row }) {
-  return <div className="record-details"><DetailEntries value={row} /></div>;
+function auditEntityType(title: string): string | null {
+  return ({
+    "Item": "ITEM",
+    "Archived item": "ITEM",
+    "Purchase order": "PURCHASE_ORDER",
+    "Purchase receipt": "PURCHASE_RECEIVE",
+    "Vendor bill": "BILL",
+    "Vendor credit": "VENDOR_CREDIT",
+    Vendor: "VENDOR",
+    "Delivery address": "ADDRESS",
+    Manufacturer: "MANUFACTURER",
+    Brand: "BRAND",
+    Category: "CATEGORY",
+    Account: "ACCOUNT",
+    "GST code": "TAX_CODE",
+    "Shipment preference": "SHIPMENT_PREFERENCE",
+  } as Record<string, string>)[title] ?? null;
+}
+
+function RecordDetails({ row, shopId, entityType }: { row: Row; shopId: number; entityType: string | null }) {
+  const [tab, setTab] = useState<"DETAILS" | "LOGS">("DETAILS");
+  const [logs, setLogs] = useState<Row[]>([]);
+  const [loadingLogs, setLoadingLogs] = useState(false);
+  const [logsError, setLogsError] = useState("");
+
+  useEffect(() => {
+    if (tab !== "LOGS" || entityType === null) return;
+    let active = true;
+    setLoadingLogs(true);
+    setLogsError("");
+    setLogs([]);
+    api<Row[]>(`${shopPath(shopId)}/audit-logs?entity_type=${encodeURIComponent(entityType)}&entity_id=${row.id}`)
+      .then((entries) => { if (active) setLogs(entries); })
+      .catch((caught: unknown) => {
+        if (active) setLogsError(caught instanceof Error ? caught.message : "Could not load change history");
+      })
+      .finally(() => { if (active) setLoadingLogs(false); });
+    return () => { active = false; };
+  }, [entityType, row.id, shopId, tab]);
+
+  return <div className="record-details">
+    {entityType && <div className="item-view-tabs" role="tablist" aria-label="Record details">
+      <button className={`item-view-tab ${tab === "DETAILS" ? "item-view-tab-active" : ""}`} type="button" role="tab" aria-selected={tab === "DETAILS"} onClick={() => setTab("DETAILS")}>Details</button>
+      <button className={`item-view-tab ${tab === "LOGS" ? "item-view-tab-active" : ""}`} type="button" role="tab" aria-selected={tab === "LOGS"} onClick={() => setTab("LOGS")}>Logs</button>
+    </div>}
+    {tab === "DETAILS" || entityType === null
+      ? <DetailEntries value={row} />
+      : <AuditLogList logs={logs} loading={loadingLogs} error={logsError} />}
+  </div>;
+}
+
+function AuditLogList({ logs, loading, error }: { logs: Row[]; loading: boolean; error: string }) {
+  if (loading) return <div className="audit-empty">Loading change history…</div>;
+  if (error) return <div className="audit-empty audit-error">{error}</div>;
+  if (!logs.length) return <div className="audit-empty">No changes logged yet. Activity is recorded from when audit history was enabled.</div>;
+  return <div className="audit-log-list">{logs.map((entry) => {
+    const rawChanges = entry.changes;
+    const changes = rawChanges && typeof rawChanges === "object" && !Array.isArray(rawChanges)
+      ? Object.entries(rawChanges as Record<string, unknown>) : [];
+    return <article className="audit-log-entry" key={entry.id}>
+      <header><div><strong>{detailLabel(value(entry, "action"))}</strong><small>{detailLabel(value(entry, "entity_type"))} #{entry.entity_id}</small></div><div className="audit-log-meta"><strong>{value(entry, "actor", "SYSTEM")}</strong><time>{dateTimeLabel(entry.created_at)}</time></div></header>
+      <dl className="audit-change-list">{changes.map(([field, change]) => {
+        const values = change && typeof change === "object" && !Array.isArray(change)
+          ? change as Record<string, unknown> : {};
+        return <div className="audit-change" key={field}>
+          <dt>{detailLabel(field)}</dt>
+          <dd><span>From <DetailValue value={values.old} /></span><span>To <DetailValue value={values.new} /></span></dd>
+        </div>;
+      })}</dl>
+    </article>;
+  })}</div>;
 }
 
 function DetailEntries({ value: record }: { value: unknown }) {
@@ -1771,7 +1830,7 @@ function WorkspaceForm({ kind, data, shopId, busy, initialBill, initialAdvance, 
       <Field label="Description" wide><textarea value={fields.description} onChange={(event) => set("description", event.target.value)} placeholder="Optional item details" /></Field>
     </div>
     {!initialItem && <div className="image-upload-grid"><Field label="Front image"><input type="file" accept="image/png,image/jpeg,image/webp" onChange={(event) => { setImageError(""); setItemImages((current) => ({ ...current, front: event.target.files?.[0] ?? null })); }} /></Field><Field label="Rear image"><input type="file" accept="image/png,image/jpeg,image/webp" onChange={(event) => { setImageError(""); setItemImages((current) => ({ ...current, rear: event.target.files?.[0] ?? null })); }} /></Field><Field label="Other images"><input type="file" accept="image/png,image/jpeg,image/webp" multiple onChange={(event) => { const selected = Array.from(event.target.files ?? []); setImageError(selected.length + Number(Boolean(itemImages.front)) + Number(Boolean(itemImages.rear)) > 15 ? "The item cannot have more than 15 images total." : ""); setItemImages((current) => ({ ...current, other: selected })); }} /></Field></div>}{imageError && <p className="inline-form-error">{imageError}</p>}
-    <div className="form-note"><Icon name="box" size={15} /> Goods item · Purchase documents do not update stock. {initialItem ? "Images are unchanged when editing item details." : "Images must be PNG, JPEG, or WebP, up to 5 MB each."}</div><FormFooter busy={busy} submit={initialItem ? "Save changes" : "Add item"} />
+    <div className="form-note"><Icon name="box" size={15} /> Goods item · Purchase orders do not update stock; posting a purchase receipt does. {initialItem ? "Images are unchanged when editing item details." : "Images must be PNG, JPEG, or WebP, up to 5 MB each."}</div><FormFooter busy={busy} submit={initialItem ? "Save changes" : "Add item"} />
     </form>
     {inlineMaster && <Modal title={`Create ${masterLabel(inlineMaster)}`} subtitle="Create it here and it will be selected for this item." onClose={() => setInlineMaster(null)}>
       <form className="form-body" onSubmit={(event) => void createInlineMaster(event)}>
@@ -1837,8 +1896,8 @@ function WorkspaceForm({ kind, data, shopId, busy, initialBill, initialAdvance, 
     }
   }, initialDocument?.kind === "receive" ? "Receipt draft updated" : "Purchase receipt posted")}>
     <div className="form-grid"><Field label="Purchase order" required wide><select required value={orderId} onChange={(event) => setOrderId(event.target.value)}><option value="">Choose an open purchase order</option>{data.orders.filter((order) => ["SENT", "PARTIALLY_RECEIVED"].includes(activeStatus(order.status))).map((order) => <option key={order.id} value={order.id}>{value(order, "po_number")} · {vendorName(data.vendors, order.vendor_id)}</option>)}</select></Field><Field label="Date received" required><input type="date" required value={fields.received_date} onChange={(event) => set("received_date", event.target.value)} /></Field><Field label="Tracking number"><input value={fields.tracking_number} onChange={(event) => set("tracking_number", event.target.value)} /></Field><Field label="Tracking URL"><input type="url" value={fields.tracking_url} onChange={(event) => set("tracking_url", event.target.value)} placeholder="https://" /></Field></div>
-    {orderId && <div className="receive-lines"><div className="line-heading"><strong>Quantities received</strong><span>Enter this delivery only</span></div>{orderLines.map((line) => { const remaining = Math.max(0, Number(line.quantity) - Number(line.received_qty ?? 0)); const item = data.items.find((row) => Number(row.id) === Number(line.item_id)); const purchaseUnit = data.units.find((unit) => Number(unit.id) === Number(line.purchase_unit_id ?? item?.purchase_unit_id)); const stockUnit = data.units.find((unit) => Number(unit.id) === Number(item?.unit_id)); return <div key={line.id} className="receive-line"><div><strong>{itemName(data.items, line.item_id)}</strong><small>{remaining} {value(purchaseUnit ?? {}, "abbreviation")} remaining of {text(line.quantity)} {value(purchaseUnit ?? {}, "abbreviation")} · 1 {value(purchaseUnit ?? {}, "abbreviation")} = {text(line.purchase_conversion_factor ?? 1)} {value(stockUnit ?? {}, "abbreviation")}</small></div><NumberInput ariaLabel={`Quantity received for ${itemName(data.items, line.item_id)} (${value(purchaseUnit ?? {}, "abbreviation")})`} min={0} max={remaining} value={fields[`receive_${line.id}`] ?? ""} onChange={(next) => set(`receive_${line.id}`, next)} placeholder="0" /></div>; })}</div>}
-    <div className="form-note"><Icon name="spark" size={15} /> {initialDocument?.kind === "receive" ? "Save changes to this draft before posting it." : "This posts the receipt and updates purchase order quantities, not stock."}</div><FormFooter busy={busy} submit={initialDocument?.kind === "receive" ? "Save changes" : "Post receipt"} />
+    {orderId && <div className="receive-lines"><div className="line-heading"><strong>Quantities received</strong><span>Enter this delivery only</span></div>{orderLines.map((line) => { const remaining = Math.max(0, Number(line.quantity) - Number(line.received_qty ?? 0)); const item = data.items.find((row) => Number(row.id) === Number(line.item_id)); const purchaseUnit = data.units.find((unit) => Number(unit.id) === Number(line.purchase_unit_id ?? item?.purchase_unit_id)); const stockUnit = data.units.find((unit) => Number(unit.id) === Number(item?.unit_id)); const purchaseUnitName = purchaseUnit ? value(purchaseUnit, "name") : "purchase unit"; const purchaseUnitAbbreviation = purchaseUnit ? value(purchaseUnit, "abbreviation") : ""; const stockUnitName = stockUnit ? value(stockUnit, "name") : "stock unit"; const stockUnitAbbreviation = stockUnit ? value(stockUnit, "abbreviation") : ""; const factor = text(line.purchase_conversion_factor ?? 1); return <div key={line.id} className="receive-line"><div><strong>{itemName(data.items, line.item_id)}</strong><small>{remaining} {purchaseUnitName}{purchaseUnitAbbreviation ? ` (${purchaseUnitAbbreviation})` : ""} remaining of {text(line.quantity)} {purchaseUnitName}{purchaseUnitAbbreviation ? ` (${purchaseUnitAbbreviation})` : ""} · 1 {purchaseUnitName} = {factor} {stockUnitName}{stockUnitAbbreviation ? ` (${stockUnitAbbreviation})` : ""} in stock</small></div><Field label={`Quantity received (${purchaseUnitName}${purchaseUnitAbbreviation ? ` · ${purchaseUnitAbbreviation}` : ""})`}><NumberInput ariaLabel={`Quantity received in ${purchaseUnitName} for ${itemName(data.items, line.item_id)}`} min={0} max={remaining} value={fields[`receive_${line.id}`] ?? ""} onChange={(next) => set(`receive_${line.id}`, next)} placeholder="0" /></Field></div>; })}</div>}
+    <div className="form-note"><Icon name="spark" size={15} /> {initialDocument?.kind === "receive" ? "Save changes to this draft before posting it." : "Posting this receipt updates inventory and purchase-order quantities."}</div><FormFooter busy={busy} submit={initialDocument?.kind === "receive" ? "Save changes" : "Post receipt"} />
   </form>;
 
   if (kind === "bill") return <form className="form-body form-body-wide" onSubmit={(event) => submitForm(event, async () => {
@@ -1997,6 +2056,11 @@ function LineEditor({ lines, items, units, accounts, taxCodes, taxLevel, purchas
       const item = items.find((row) => Number(row.id) === Number(line.item_id));
       const purchaseUnitId = line.purchase_unit_id ?? String(item?.purchase_unit_id ?? item?.unit_id ?? "");
       const purchaseUnit = units.find((unit) => Number(unit.id) === Number(purchaseUnitId));
+      const stockUnit = units.find((unit) => Number(unit.id) === Number(item?.unit_id));
+      const purchaseUnitName = purchaseUnit ? value(purchaseUnit, "name") : "unit";
+      const purchaseUnitAbbreviation = purchaseUnit ? value(purchaseUnit, "abbreviation") : "";
+      const stockUnitName = stockUnit ? value(stockUnit, "name") : "stock unit";
+      const conversionFactor = line.purchase_conversion_factor ?? item?.purchase_conversion_factor;
       const gross = roundCurrency((Number(line.quantity) || 0) * (Number(line.rate) || 0));
       const amount = roundCurrency((Number(line.quantity) || 0) * (Number(line.rate) || 0) * (1 - (showDiscount ? Number(line.discount_percent) || 0 : 0) / 100));
       const discount = roundCurrency(gross - amount + (allocatedDiscounts[index] ?? 0));
@@ -2004,8 +2068,8 @@ function LineEditor({ lines, items, units, accounts, taxCodes, taxLevel, purchas
       return <div className="line-entry" key={line.client_id}><div className="line-entry-main">
         <Field label="Item"><select disabled={!canAddLine} value={line.item_id} onChange={(event) => { updateLine(index, "item_id", event.target.value); const selected = items.find((row) => Number(row.id) === Number(event.target.value)); updateLine(index, "rate", String(selected?.cost_price ?? "0")); updateLine(index, "account_id", String(selected?.purchase_account_id ?? purchaseAccount?.id ?? inventoryAccount?.id ?? "")); if (selected) { updateLine(index, "purchase_unit_id", String(selected.purchase_unit_id ?? selected.unit_id ?? "")); updateLine(index, "purchase_conversion_factor", String(selected.purchase_conversion_factor ?? "1")); } if (editableGst) { updateLine(index, "gst_rate_percent", String(selected?.gst_rate_percent ?? "18")); updateLine(index, "tax_code_id", ""); } }}><option value="">Choose item</option>{items.map((row) => { const unit = units.find((candidate) => Number(candidate.id) === Number(row.purchase_unit_id)); return <option key={row.id} value={row.id}>{value(row, "name")}{row.sku ? ` · ${row.sku}` : ""}{unit ? ` · ${value(unit, "abbreviation")}` : ""}</option>; })}</select></Field>
         <Field label="Account"><select value={line.account_id || String(item?.purchase_account_id ?? purchaseAccount?.id ?? inventoryAccount?.id ?? "")} onChange={(event) => updateLine(index, "account_id", event.target.value)}><option value="">Choose account</option>{accounts.map((account) => <option key={account.id} value={account.id}>{value(account, "name")}</option>)}</select></Field>
-        <Field label={`Qty (${value(purchaseUnit ?? {}, "abbreviation", "unit")})`}><NumberInput min={0.01} value={line.quantity} onChange={(next) => updateLine(index, "quantity", next)} /></Field>
-        <Field label={`Rate (INR / ${value(purchaseUnit ?? {}, "abbreviation", "unit")})`}><NumberInput min={0} value={line.rate} onChange={(next) => updateLine(index, "rate", next)} /></Field>
+        <Field label={`Quantity (${purchaseUnitName}${purchaseUnitAbbreviation ? ` · ${purchaseUnitAbbreviation}` : ""})`}><NumberInput min={0.01} value={line.quantity} onChange={(next) => updateLine(index, "quantity", next)} />{conversionFactor != null && <small>1 {purchaseUnitName} = {text(conversionFactor)} {stockUnitName} in stock</small>}</Field>
+        <Field label={`Rate (INR / ${purchaseUnitName}${purchaseUnitAbbreviation ? ` · ${purchaseUnitAbbreviation}` : ""})`}><NumberInput min={0} value={line.rate} onChange={(next) => updateLine(index, "rate", next)} /></Field>
         {showDiscount && <Field label="Discount %"><NumberInput min={0} max={100} value={line.discount_percent} onChange={(next) => updateLine(index, "discount_percent", next)} /></Field>}
         {taxLevel === "ITEM" && editableGst && <Field label="GST (%)" required><NumberInput required min={0} max={100} value={line.gst_rate_percent} onChange={(next) => updateLine(index, "gst_rate_percent", next)} /></Field>}
         {taxLevel === "ITEM" && !editableGst && <Field label="GST"><TaxCodeSelect value={line.tax_code_id} onChange={(val) => updateLine(index, "tax_code_id", val)} taxCodes={taxCodes} taxType="GST" defaultLabel={item ? `Item GST (${value(item, "gst_rate_percent", "18")}%)` : "Item GST"} /></Field>}

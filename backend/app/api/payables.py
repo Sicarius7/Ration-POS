@@ -35,6 +35,7 @@ from app.schemas import (
     AdvanceRefundInput,
 )
 from app.services.common import DomainError, require_shop
+from app.services.audit import record_audit_log
 from app.services.advances import apply_advance, create_advance, refund_advance, void_advance
 from app.services.payables import (
     apply_credit_to_bill,
@@ -175,6 +176,10 @@ def create_bill_endpoint(
     with session.begin():
         bill = create_bill(session, shop_id, payload)
         response = _bill_response(session, bill)
+        record_audit_log(
+            session, shop_id=shop_id, entity_type="BILL",
+            entity_id=bill.id, action="CREATED", before=None, after=response,
+        )
     return response
 
 
@@ -220,8 +225,16 @@ def update_bill_endpoint(
     session: Session = Depends(get_db),
 ):
     with session.begin():
+        existing = session.scalar(
+            select(Bill).where(Bill.shop_id == shop_id, Bill.id == bill_id)
+        )
+        before = _bill_response(session, existing) if existing else None
         bill = update_bill(session, shop_id, bill_id, payload)
         response = _bill_response(session, bill)
+        record_audit_log(
+            session, shop_id=shop_id, entity_type="BILL",
+            entity_id=bill.id, action="UPDATED", before=before, after=response,
+        )
     return response
 
 
@@ -233,8 +246,16 @@ def open_bill_endpoint(
     session: Session = Depends(get_db),
 ):
     with session.begin():
+        existing = session.scalar(
+            select(Bill).where(Bill.shop_id == shop_id, Bill.id == bill_id)
+        )
+        before = _bill_response(session, existing) if existing else None
         bill = open_bill(session, shop_id, bill_id, settlement)
         response = _bill_response(session, bill)
+        record_audit_log(
+            session, shop_id=shop_id, entity_type="BILL",
+            entity_id=bill.id, action="OPENED", before=before, after=response,
+        )
     return response
 
 
@@ -248,6 +269,10 @@ def settle_bill_endpoint(
     if sum(value is not None for value in (payload.payment, payload.credit_allocation, payload.advance_allocation)) != 1:
         raise DomainError("Provide exactly one payment, credit allocation, or advance allocation", 422)
     with session.begin():
+        existing = session.scalar(
+            select(Bill).where(Bill.shop_id == shop_id, Bill.id == bill_id)
+        )
+        before = _bill_response(session, existing) if existing else None
         if payload.payment is not None:
             if payload.payment.bill_id != bill_id:
                 raise DomainError("Payment bill_id must match the URL", 422)
@@ -265,14 +290,30 @@ def settle_bill_endpoint(
             result = model_dict(apply_advance(session, shop_id, bill_id, payload.advance_allocation))
         else:
             raise DomainError("Advance allocation is required", 422)
+        bill = session.scalar(
+            select(Bill).where(Bill.shop_id == shop_id, Bill.id == bill_id)
+        )
+        after = _bill_response(session, bill) if bill else None
+        record_audit_log(
+            session, shop_id=shop_id, entity_type="BILL",
+            entity_id=bill_id, action="SETTLED", before=before, after=after,
+        )
     return result
 
 
 @router.post("/shops/{shop_id}/bills/{bill_id}/void")
 def void_bill_endpoint(shop_id: int, bill_id: int, session: Session = Depends(get_db)):
     with session.begin():
+        existing = session.scalar(
+            select(Bill).where(Bill.shop_id == shop_id, Bill.id == bill_id)
+        )
+        before = _bill_response(session, existing) if existing else None
         bill = void_bill(session, shop_id, bill_id)
         response = _bill_response(session, bill)
+        record_audit_log(
+            session, shop_id=shop_id, entity_type="BILL",
+            entity_id=bill.id, action="VOIDED", before=before, after=response,
+        )
     return response
 
 
@@ -413,6 +454,10 @@ def create_credit_endpoint(
         else:
             credit = create_vendor_credit(session, shop_id, payload)
         response = _credit_response(session, credit)
+        record_audit_log(
+            session, shop_id=shop_id, entity_type="VENDOR_CREDIT",
+            entity_id=credit.id, action="CREATED", before=None, after=response,
+        )
     return response
 
 
@@ -468,8 +513,18 @@ def update_credit_endpoint(
     session: Session = Depends(get_db),
 ):
     with session.begin():
+        existing = session.scalar(
+            select(VendorCredit).where(
+                VendorCredit.shop_id == shop_id, VendorCredit.id == credit_id
+            )
+        )
+        before = _credit_response(session, existing) if existing else None
         credit = update_vendor_credit(session, shop_id, credit_id, payload)
         response = _credit_response(session, credit)
+        record_audit_log(
+            session, shop_id=shop_id, entity_type="VENDOR_CREDIT",
+            entity_id=credit.id, action="UPDATED", before=before, after=response,
+        )
     return response
 
 
@@ -478,8 +533,18 @@ def open_credit_endpoint(
     shop_id: int, credit_id: int, session: Session = Depends(get_db)
 ):
     with session.begin():
+        existing = session.scalar(
+            select(VendorCredit).where(
+                VendorCredit.shop_id == shop_id, VendorCredit.id == credit_id
+            )
+        )
+        before = _credit_response(session, existing) if existing else None
         credit = open_vendor_credit(session, shop_id, credit_id)
         response = _credit_response(session, credit)
+        record_audit_log(
+            session, shop_id=shop_id, entity_type="VENDOR_CREDIT",
+            entity_id=credit.id, action="OPENED", before=before, after=response,
+        )
     return response
 
 
@@ -488,6 +553,16 @@ def void_credit_endpoint(
     shop_id: int, credit_id: int, session: Session = Depends(get_db)
 ):
     with session.begin():
+        existing = session.scalar(
+            select(VendorCredit).where(
+                VendorCredit.shop_id == shop_id, VendorCredit.id == credit_id
+            )
+        )
+        before = _credit_response(session, existing) if existing else None
         credit = void_vendor_credit(session, shop_id, credit_id)
         response = _credit_response(session, credit)
+        record_audit_log(
+            session, shop_id=shop_id, entity_type="VENDOR_CREDIT",
+            entity_id=credit.id, action="VOIDED", before=before, after=response,
+        )
     return response

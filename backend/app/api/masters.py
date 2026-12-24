@@ -8,6 +8,7 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.api.utils import model_dict
 from app.core.database import get_db
 from app.models import (
     Account,
@@ -33,6 +34,7 @@ from app.schemas import (
     VendorInput,
 )
 from app.services.common import DomainError, require_shop
+from app.services.audit import record_audit_log
 from app.services.items import restore_master, soft_delete_master
 from app.services.masters import create_master, create_shop_with_accounts, list_masters, update_master
 
@@ -56,6 +58,10 @@ def _parse_master_payload(kind: str, values: dict):
         return schema.model_validate(values)
     except ValidationError as error:
         raise RequestValidationError(error.errors()) from error
+
+
+def _master_audit_type(kind: str) -> str:
+    return kind.replace("-", "_").upper().removesuffix("S")
 
 
 @router.post("/shops", status_code=201)
@@ -151,6 +157,13 @@ def create_address(shop_id: int, payload: AddressInput, session: Session = Depen
             if shop is None:
                 raise DomainError("Shop not found", 404)
             shop.default_address_id = address.id
+        record_audit_log(
+            session, shop_id=shop_id, entity_type="ADDRESS",
+            entity_id=address.id, action="CREATED", before=None,
+            after=model_dict(address),
+            parent_entity_type="VENDOR" if address.owner_type == AddressOwner.VENDOR else None,
+            parent_entity_id=address.owner_id if address.owner_type == AddressOwner.VENDOR else None,
+        )
     return address
 
 
@@ -194,6 +207,7 @@ def update_address(
         )
         if address is None:
             raise DomainError("Address not found", 404)
+        before = model_dict(address)
         if payload.owner_type == AddressOwner.SHOP:
             if payload.owner_id != shop_id:
                 raise DomainError("Shop address owner_id must match the URL shop", 422)
@@ -226,6 +240,14 @@ def update_address(
                 None if shop.default_address_id == address.id else shop.default_address_id
             )
         session.flush()
+        record_audit_log(
+            session, shop_id=shop_id, entity_type="ADDRESS",
+            entity_id=address.id, action="UPDATED",
+            before=before,
+            after=model_dict(address),
+            parent_entity_type="VENDOR" if address.owner_type == AddressOwner.VENDOR else None,
+            parent_entity_id=address.owner_id if address.owner_type == AddressOwner.VENDOR else None,
+        )
     return address
 
 
@@ -248,7 +270,15 @@ def delete_address(shop_id: int, address_id: int, session: Session = Depends(get
             )
         ) is not None:
             raise DomainError("Default shop address cannot be deleted", 409)
+        before = model_dict(address)
         address.deleted_at = datetime.now(timezone.utc)
+        record_audit_log(
+            session, shop_id=shop_id, entity_type="ADDRESS",
+            entity_id=address.id, action="ARCHIVED",
+            before=before, after=model_dict(address),
+            parent_entity_type="VENDOR" if address.owner_type == AddressOwner.VENDOR else None,
+            parent_entity_id=address.owner_id if address.owner_type == AddressOwner.VENDOR else None,
+        )
 
 
 @router.post("/shops/{shop_id}/masters/{kind}", status_code=201)
@@ -268,6 +298,10 @@ def create_master_record(
     with session.begin():
         require_shop(session, shop_id)
         record = create_master(session, model, shop_id, values)
+        record_audit_log(
+            session, shop_id=shop_id, entity_type=_master_audit_type(kind),
+            entity_id=record.id, action="CREATED", before=None, after=model_dict(record),
+        )
     return record
 
 
@@ -323,7 +357,20 @@ def update_master_record(
     parsed_payload = _parse_master_payload(kind, payload)
     values = parsed_payload.model_dump()
     with session.begin():
+        existing = session.scalar(
+            select(model).where(
+                model.shop_id == shop_id,
+                model.id == record_id,
+                model.deleted_at.is_(None),
+            )
+        )
+        before = model_dict(existing) if existing else None
         record = update_master(session, model, shop_id, record_id, values)
+        record_audit_log(
+            session, shop_id=shop_id, entity_type=_master_audit_type(kind),
+            entity_id=record.id, action="UPDATED",
+            before=before, after=model_dict(record),
+        )
     return record
 
 
@@ -336,7 +383,21 @@ def delete_master_record(
     if kind == "units":
         raise DomainError("Predefined units cannot be archived", 409)
     with session.begin():
-        soft_delete_master(session, MASTER_CONFIG[kind][0], shop_id, record_id)
+        model = MASTER_CONFIG[kind][0]
+        existing = session.scalar(
+            select(model).where(
+                model.shop_id == shop_id,
+                model.id == record_id,
+                model.deleted_at.is_(None),
+            )
+        )
+        before = model_dict(existing) if existing else None
+        record = soft_delete_master(session, model, shop_id, record_id)
+        record_audit_log(
+            session, shop_id=shop_id, entity_type=_master_audit_type(kind),
+            entity_id=record.id, action="ARCHIVED",
+            before=before, after=model_dict(record),
+        )
 
 
 @router.post("/shops/{shop_id}/masters/{kind}/{record_id}/restore")
@@ -349,5 +410,19 @@ def restore_master_record(
         raise DomainError("Units are predefined and cannot be changed", 409)
     with session.begin():
         require_shop(session, shop_id)
-        record = restore_master(session, MASTER_CONFIG[kind][0], shop_id, record_id)
+        model = MASTER_CONFIG[kind][0]
+        existing = session.scalar(
+            select(model).where(
+                model.shop_id == shop_id,
+                model.id == record_id,
+                model.deleted_at.is_not(None),
+            )
+        )
+        before = model_dict(existing) if existing else None
+        record = restore_master(session, model, shop_id, record_id)
+        record_audit_log(
+            session, shop_id=shop_id, entity_type=_master_audit_type(kind),
+            entity_id=record.id, action="RESTORED",
+            before=before, after=model_dict(record),
+        )
     return record

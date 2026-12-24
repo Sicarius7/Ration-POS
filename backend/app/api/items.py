@@ -13,6 +13,7 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.models import Item, ItemIdentifier, ItemMedia
 from app.schemas import ItemInput
+from app.services.audit import record_audit_log
 from app.services.common import DomainError, require_shop
 from app.services.items import (
     add_item_media,
@@ -58,6 +59,10 @@ def create_item_endpoint(
         item = create_item(session, shop_id, payload)
         session.flush()
         response = _item_response(session, item)
+        record_audit_log(
+            session, shop_id=shop_id, entity_type="ITEM",
+            entity_id=item.id, action="CREATED", before=None, after=response,
+        )
     return response
 
 
@@ -109,23 +114,57 @@ def update_item_endpoint(
     session: Session = Depends(get_db),
 ):
     with session.begin():
+        existing = session.scalar(
+            select(Item).where(
+                Item.shop_id == shop_id, Item.id == item_id,
+                Item.deleted_at.is_(None),
+            )
+        )
+        before = _item_response(session, existing) if existing else None
         item = update_item(session, shop_id, item_id, payload)
         response = _item_response(session, item)
+        record_audit_log(
+            session, shop_id=shop_id, entity_type="ITEM",
+            entity_id=item.id, action="UPDATED", before=before, after=response,
+        )
     return response
 
 
 @router.delete("/shops/{shop_id}/items/{item_id}", status_code=204)
 def delete_item(shop_id: int, item_id: int, session: Session = Depends(get_db)):
     with session.begin():
-        soft_delete_item(session, shop_id, item_id)
+        existing = session.scalar(
+            select(Item).where(
+                Item.shop_id == shop_id, Item.id == item_id,
+                Item.deleted_at.is_(None),
+            )
+        )
+        before = _item_response(session, existing) if existing else None
+        item = soft_delete_item(session, shop_id, item_id)
+        record_audit_log(
+            session, shop_id=shop_id, entity_type="ITEM",
+            entity_id=item.id, action="ARCHIVED",
+            before=before, after=_item_response(session, item),
+        )
 
 
 @router.post("/shops/{shop_id}/items/{item_id}/restore")
 def restore_item_endpoint(shop_id: int, item_id: int, session: Session = Depends(get_db)):
     with session.begin():
         require_shop(session, shop_id)
+        existing = session.scalar(
+            select(Item).where(
+                Item.shop_id == shop_id, Item.id == item_id,
+                Item.deleted_at.is_not(None),
+            )
+        )
+        before = _item_response(session, existing) if existing else None
         item = restore_item(session, shop_id, item_id)
         response = _item_response(session, item)
+        record_audit_log(
+            session, shop_id=shop_id, entity_type="ITEM",
+            entity_id=item.id, action="RESTORED", before=before, after=response,
+        )
     return response
 
 
@@ -152,6 +191,11 @@ async def upload_item_image(
                 size_bytes=len(data),
             )
             result = model_dict(media)
+            record_audit_log(
+                session, shop_id=shop_id, entity_type="ITEM_MEDIA",
+                entity_id=media.id, action="CREATED", before=None, after=result,
+                parent_entity_type="ITEM", parent_entity_id=item_id,
+            )
     except (DomainError, SQLAlchemyError, OSError):
         delete_stored_file(storage_key)
         raise
@@ -196,6 +240,11 @@ def delete_item_image(
         if media is None:
             raise DomainError("Item image not found", 404)
         storage_key = media.storage_key
+        record_audit_log(
+            session, shop_id=shop_id, entity_type="ITEM_MEDIA",
+            entity_id=media.id, action="DELETED", before=model_dict(media),
+            after=None, parent_entity_type="ITEM", parent_entity_id=item_id,
+        )
         session.delete(media)
     if storage_key is not None:
         delete_stored_file(storage_key)
