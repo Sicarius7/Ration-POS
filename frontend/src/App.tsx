@@ -3,7 +3,7 @@ import { api, dateLabel, json, limitDecimalPlaces, money, shopPath, stepNumberIn
 import { formatLocalDate } from "./date";
 import POSPage from "./POSPage";
 
-type Screen = "overview" | "pos" | "items" | "inventory" | "stock-add" | "stock-adjustment" | "orders" | "receives" | "bills" | "payments" | "credits" | "directory" | "master-data";
+type Screen = "overview" | "pos" | "items" | "inventory" | "stock-add" | "stock-adjustment" | "orders" | "receives" | "bills" | "payments" | "credits" | "master-data";
 type StockActionType = "MANUAL_RECEIPT" | "STOCK_ADJUSTMENT";
 type StockAdjustmentDirection = "INCREASE" | "DECREASE";
 type StockAdjustmentReason = "EXPIRED" | "SPOILED" | "DAMAGED" | "STOLEN" | "PHYSICAL_COUNT" | "ENTRY_CORRECTION" | "OTHER";
@@ -57,7 +57,6 @@ const navigation: { id: Screen; label: string; icon: string; group: string }[] =
   { id: "bills", label: "Bills", icon: "receipt", group: "Payables" },
   { id: "payments", label: "Payments", icon: "credit", group: "Payables" },
   { id: "credits", label: "Vendor credits", icon: "rotate", group: "Payables" },
-  { id: "directory", label: "Directory", icon: "users", group: "Manage" },
   { id: "master-data", label: "Master Data", icon: "settings", group: "Manage" },
 ];
 
@@ -323,7 +322,6 @@ function App() {
     bills: { label: "Create bill", kind: "bill" },
     payments: { label: "Record payment", kind: "payment" },
     credits: { label: "New vendor credit", kind: "credit" },
-    directory: { label: "Add vendor", kind: "vendor" },
     "master-data": null,
   };
 
@@ -381,7 +379,7 @@ function App() {
             <div className="help-orbit"><Icon name="spark" size={17} /></div>
             <strong>Everything in its place.</strong>
             <p>Keep purchasing, stock, and payables moving together.</p>
-            <button onClick={() => navigate("directory")}>Manage workspace <Icon name="arrow" size={14} /></button>
+            <button onClick={() => navigate("master-data")}>Manage workspace <Icon name="arrow" size={14} /></button>
           </div>
           <div className="profile-row"><div className="profile-avatar">A</div><div><strong>Local operator</strong><small>Workspace owner</small></div><button className="icon-btn" onClick={() => openModal("shop")} aria-label="Add another shop"><Icon name="settings" /></button></div>
         </div>
@@ -460,19 +458,6 @@ function App() {
                     .catch((caught: unknown) => setError(caught instanceof Error ? caught.message : "Could not load bill settlement"));
                 }} />}
                 {screen === "credits" && <CreditsPage data={data} search={search} onView={(title, row) => setDetailRecord({ title, row })} onViewAdvance={(row) => { void api<Row>(`${shopPath(shopId)}/vendor-advances/${row.id}`).then((detail) => setDetailRecord({ title: "Advanced payment", row: detail })).catch((caught: unknown) => setError(caught instanceof Error ? caught.message : "Could not load advanced payment")); }} onRefund={(row) => { setSelectedAdvance(row); openModal("refund-advance"); }} onEdit={(row) => editDocument("credit", row)} onOpen={(id) => void run("Vendor credit opened", () => api(`${shopPath(shopId)}/vendor-credits/${id}/open`, { method: "POST" }))} onVoid={(id) => { if (window.confirm("Void this credit and reverse its accounting entry?")) void run("Vendor credit voided", () => api(`${shopPath(shopId)}/vendor-credits/${id}/void`, { method: "POST" })); }} />}
-                {screen === "directory" && <DirectoryPage data={data} search={search} onView={(title, row) => setDetailRecord({ title, row })} onEditVendor={(row) => {
-                  setError("");
-                  setEditingMaster({ kind: "vendor", row });
-                  setEditingItem(null);
-                  setEditingDocument(null);
-                  setPageForm("vendor");
-                }} onEditAddress={(row) => {
-                  setError("");
-                  setEditingMaster({ kind: "address", row });
-                  setEditingItem(null);
-                  setEditingDocument(null);
-                  setPageForm("address");
-                }} onAddress={(kind) => openModal(kind ?? "address")} onMasterData={() => navigate("master-data")} />}
                 {screen === "master-data" && <MasterDataPage data={data} search={search} onView={(title, row) => setDetailRecord({ title, row })} onAdd={(kind) => openModal(kind)} onEdit={(kind, row) => {
                   setError("");
                   setEditingMaster({ kind, row });
@@ -546,7 +531,7 @@ function App() {
 function subtitleFor(screen: Screen) {
   const descriptions: Record<Screen, string> = {
     overview: "", pos: "Scan products, take payment, and keep the checkout moving.", items: "Your goods catalog, organized and ready for every purchase.", inventory: "Stock on hand and moving weighted-average valuation.", "stock-add": "Receive catalog items into stock from vendor bills.", "stock-adjustment": "Increase or decrease stock and record why the quantity changed.", orders: "Create orders, track delivery, and keep your vendor commitments clear.",
-    receives: "Record partial deliveries and update stock when each receipt is posted.", bills: "Track vendor invoices, balances, and what needs attention.", payments: "Track outgoing payments and bill settlement adjustments together.", credits: "Credit notes and advanced payments available to settle bills.", directory: "The people and places behind your purchasing workflow.", "master-data": "Manage the shared records used across your shop.",
+    receives: "Record partial deliveries and update stock when each receipt is posted.", bills: "Track vendor invoices, balances, and what needs attention.", payments: "Track outgoing payments and bill settlement adjustments together.", credits: "Credit notes and advanced payments available to settle bills.", "master-data": "Manage the shared records used across your shop.",
   };
   return descriptions[screen];
 }
@@ -1243,17 +1228,6 @@ function CreditsPage({ data, search, onView, onViewAdvance, onRefund, onEdit, on
         return <RecordRow key={row.id} row={row} title="Vendor credit" onOpen={advance ? () => onViewAdvance(advance) : onView}><td><strong className="table-primary">{value(row, "credit_note_number")}</strong><small className="table-secondary">{value(row, "subject")}</small></td><td>{vendorName(data.vendors, row.vendor_id)}</td><td>{dateLabel(row.credit_date)}</td><td className="amount-cell">{money(row.total)}</td><td className="amount-cell balance-cell">{money(row.credits_remaining)}</td><td><Status status={row.status} /></td><td><RowActions>{row.status === "DRAFT" && <><button onClick={() => onEdit(row)}>Edit</button><button onClick={() => onOpen(Number(row.id))}>Open credit</button></>}{advance && Number(row.credits_remaining) > 0 && <button onClick={() => onRefund(advance)}>Record refund</button>}{row.status === "OPEN" && Number(row.credits_remaining) === Number(row.total) && <button className="danger-action" onClick={() => onVoid(Number(row.id))}>Void {advance ? "advanced payment" : "credit"}</button>}</RowActions></td></RecordRow>;
       })}
     </Table></section></>;
-}
-
-function DirectoryPage({ data, search, onView, onEditVendor, onEditAddress, onAddress, onMasterData }: { data: DataSet; search: string; onView: (title: string, row: Row) => void; onEditVendor: (row: Row) => void; onEditAddress: (row: Row) => void; onAddress: (kind?: ModalKind) => void; onMasterData: () => void }) {
-  const vendors = data.vendors.filter((row) => `${row.name} ${row.email ?? ""} ${row.phone ?? ""}`.toLowerCase().includes(search.toLowerCase()));
-  return <><div className="directory-grid">
-    <section className="panel directory-card"><PanelTitle title="Vendors" detail="Suppliers connected to this shop" count={vendors.length} /><div className="directory-list">{vendors.length === 0 ? <EmptyInline title="No vendors yet" detail="Add vendors to start creating purchase orders." /> : vendors.map((vendor) => <div key={vendor.id} className="directory-row record-surface" tabIndex={0} onClick={() => onView("Vendor", vendor)} onKeyDown={(event) => { if (event.target === event.currentTarget && event.key === "Enter") onView("Vendor", vendor); }}><span className="vendor-avatar">{value(vendor, "name", "V").slice(0, 1).toUpperCase()}</span><div className="directory-main"><strong>{value(vendor, "name")}</strong><small>{value(vendor, "email", value(vendor, "phone", "No contact details"))}</small></div><span className="terms-chip">{value(vendor, "payment_terms", "DUE_ON_RECEIPT").replaceAll("_", " ")}</span><button className="button button-quiet button-small" onClick={(event) => { event.stopPropagation(); onEditVendor(vendor); }}>Edit</button></div>)}</div></section>
-    <section className="panel directory-card"><div className="panel-heading"><div><h3>Delivery addresses</h3><p>Shop addresses used on purchase documents</p></div><button className="button button-quiet button-small" onClick={() => onAddress()}><Icon name="plus" size={15} /> Add address</button></div>
-      <div className="directory-list">{data.addresses.filter((address) => address.owner_type === "SHOP").length === 0 ? <EmptyInline title="Add your shop address" detail="Purchase orders and bills need a delivery address." /> : data.addresses.filter((address) => address.owner_type === "SHOP").map((address) => <div key={address.id} className="address-row record-surface" tabIndex={0} onClick={() => onView("Delivery address", address)} onKeyDown={(event) => { if (event.target === event.currentTarget && event.key === "Enter") onView("Delivery address", address); }}><span className="address-pin"><Icon name="receive" size={16} /></span><div className="directory-main"><strong>{value(address, "label")}{Boolean(address.is_default) && <span className="default-chip">DEFAULT</span>}</strong><small>{value(address, "line1")}, {value(address, "city")}, {value(address, "state")} {value(address, "postal_code")}</small></div><button className="button button-quiet button-small" onClick={(event) => { event.stopPropagation(); onEditAddress(address); }}>Edit</button></div>)}</div></section>
-  </div>
-    <section className="panel master-overview"><div className="panel-heading"><div><h3>Catalog organization</h3><p>Supporting records used across your shop</p></div><button className="button button-quiet button-small" onClick={onMasterData}>Manage master data <Icon name="arrow" size={14} /></button></div><div className="master-counts">{([ ["Categories", data.categories.length], ["Brands", data.brands.length], ["Manufacturers", data.manufacturers.length], ["Accounts", data.accounts.length]] as [string, number][]).map(([label, count]) => <div key={label}><strong>{count}</strong><span>{label}</span></div>)}</div><p className="master-note">These records are shop-specific and are used to keep item, tax, and accounting data consistent.</p></section>
-  </>;
 }
 
 type MasterSection = {
